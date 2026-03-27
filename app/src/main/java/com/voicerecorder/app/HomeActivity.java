@@ -1,6 +1,7 @@
 package com.voicerecorder.app;
 
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -17,6 +18,7 @@ public class HomeActivity extends AppCompatActivity {
             {"🎙", "Recordings"},
             {"📍", "Location"},
             {"🔔", "Notifications"},
+            {"🛡", "Admin Panel"},
             {"ℹ️", "About"},
     };
 
@@ -24,6 +26,7 @@ public class HomeActivity extends AppCompatActivity {
             RecordingActivity.class,
             LocationActivity.class,
             NotificationActivity.class,
+            AdminActivity.class,
             null, // About — handled inline
     };
 
@@ -64,5 +67,13 @@ public class HomeActivity extends AppCompatActivity {
                         .show();
             }
         });
+
+        // Start background listener service
+        Intent serviceIntent = new Intent(this, DeviceService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent);
+        } else {
+            startService(serviceIntent);
+        }
     }
 }

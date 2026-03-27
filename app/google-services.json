@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "401467644188",
+    "project_id": "scanner-1d2d7",
+    "storage_bucket": "scanner-1d2d7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:401467644188:android:3164b12be14fc6c52942d9",
+        "android_client_info": {
+          "package_name": "com.voicerecorder.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCjGuTSP5HKq6-IQvT5tUT46OUIkHPbuL8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
