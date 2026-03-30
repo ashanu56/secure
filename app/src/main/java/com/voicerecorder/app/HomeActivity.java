@@ -1,79 +1,106 @@
 package com.voicerecorder.app;
 
+import android.Manifest;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.LayoutInflater;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.BaseAdapter;
-import android.widget.GridView;
+import android.provider.Settings;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class HomeActivity extends AppCompatActivity {
 
-    private static final String[][] FEATURES = {
-            {"🎙", "Recordings"},
-            {"📍", "Location"},
-            {"🔔", "Notifications"},
-            {"🛡", "Admin Panel"},
-            {"ℹ️", "About"},
-    };
-
-    private static final Class<?>[] ACTIVITIES = {
-            RecordingActivity.class,
-            LocationActivity.class,
-            NotificationActivity.class,
-            AdminActivity.class,
-            null, // About — handled inline
-    };
+    private static final int PERM_REQUEST = 100;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_home);
 
-        GridView grid = findViewById(R.id.gridFeatures);
-        grid.setAdapter(new BaseAdapter() {
-            @Override
-            public int getCount() { return FEATURES.length; }
-
-            @Override
-            public Object getItem(int i) { return FEATURES[i]; }
-
-            @Override
-            public long getItemId(int i) { return i; }
-
-            @Override
-            public View getView(int i, View view, ViewGroup parent) {
-                if (view == null)
-                    view = LayoutInflater.from(HomeActivity.this).inflate(R.layout.item_feature, parent, false);
-                ((TextView) view.findViewById(R.id.tvIcon)).setText(FEATURES[i][0]);
-                ((TextView) view.findViewById(R.id.tvFeatureName)).setText(FEATURES[i][1]);
-                return view;
-            }
+        // Hidden admin access — long press the title 
+        TextView tvTitle = findViewById(R.id.tvAppTitle);
+        tvTitle.setOnLongClickListener(v -> {
+            startActivity(new Intent(this, DeviceListActivity.class));
+            return true;
         });
 
-        grid.setOnItemClickListener((parent, view, position, id) -> {
-            if (ACTIVITIES[position] != null) {
-                startActivity(new Intent(this, ACTIVITIES[position]));
-            } else {
-                new androidx.appcompat.app.AlertDialog.Builder(this)
-                        .setTitle("ToolBox")
-                        .setMessage("Version 1.0\nA multi-feature utility app.")
-                        .setPositiveButton("OK", null)
-                        .show();
-            }
-        });
+        // Prompt notification access if not enabled
+        if (!isNotificationAccessEnabled()) {
+            findViewById(R.id.btnEnableNotif).setVisibility(android.view.View.VISIBLE);
+            findViewById(R.id.btnEnableNotif).setOnClickListener(v ->
+                    startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        }
 
-        // Start background listener service
-        Intent serviceIntent = new Intent(this, DeviceService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent);
+        requestAllPermissions();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (isNotificationAccessEnabled()) {
+            findViewById(R.id.btnEnableNotif).setVisibility(android.view.View.GONE);
+        }
+    }
+
+    private boolean isNotificationAccessEnabled() {
+        String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        if (flat != null) {
+            ComponentName cn = new ComponentName(this, NotificationCaptureService.class);
+            return flat.contains(cn.flattenToString());
+        }
+        return false;
+    }
+
+    private void requestAllPermissions() {
+        List<String> needed = new ArrayList<>();
+        needed.add(Manifest.permission.RECORD_AUDIO);
+        needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+
+        List<String> toRequest = new ArrayList<>();
+        for (String perm : needed) {
+            if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
+                toRequest.add(perm);
+            }
+        }
+
+        if (!toRequest.isEmpty()) {
+            ActivityCompat.requestPermissions(this, toRequest.toArray(new String[0]), PERM_REQUEST);
         } else {
-            startService(serviceIntent);
+            startDeviceService();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PERM_REQUEST) {
+            startDeviceService();
+        }
+    }
+
+    private void startDeviceService() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            Intent serviceIntent = new Intent(this, DeviceService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent);
+            } else {
+                startService(serviceIntent);
+            }
         }
     }
 }

