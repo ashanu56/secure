@@ -18,7 +18,7 @@
             android:textStyle="bold"
             android:layout_marginBottom="8dp" />
 
-        <!-- Device Status -->
+        <!-- Device Status + Battery -->
         <androidx.cardview.widget.CardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -46,15 +46,23 @@
                     android:text="Unknown"
                     android:textSize="16sp"
                     android:layout_marginTop="4dp" />
+
+                <TextView
+                    android:id="@+id/tvBattery"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="🔋 Battery: --"
+                    android:textSize="14sp"
+                    android:layout_marginTop="4dp" />
             </LinearLayout>
         </androidx.cardview.widget.CardView>
 
-        <!-- Command Buttons -->
+        <!-- Row 1: Location + Live Listen -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:layout_marginBottom="12dp">
+            android:layout_marginBottom="8dp">
 
             <Button
                 android:id="@+id/btnGetLocation"
@@ -62,7 +70,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="📍 Location"
-                android:textSize="12sp"
+                android:textSize="11sp"
                 android:layout_marginEnd="4dp" />
 
             <Button
@@ -71,11 +79,89 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="🔊 Live Listen"
-                android:textSize="12sp"
+                android:textSize="11sp"
                 android:layout_marginStart="4dp" />
         </LinearLayout>
 
-        <!-- Live Listen Status -->
+        <!-- Row 2: Ring + Lock -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="8dp">
+
+            <Button
+                android:id="@+id/btnRing"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="🔔 Ring"
+                android:textSize="11sp"
+                android:layout_marginEnd="4dp" />
+
+            <Button
+                android:id="@+id/btnLock"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="🔒 Lock"
+                android:textSize="11sp"
+                android:layout_marginStart="4dp" />
+        </LinearLayout>
+
+        <!-- Row 3: Photos + Track -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="8dp">
+
+            <Button
+                android:id="@+id/btnPhotos"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="📸 Photos"
+                android:textSize="11sp"
+                android:layout_marginEnd="4dp" />
+
+            <Button
+                android:id="@+id/btnTrack"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="📡 Live Track"
+                android:textSize="11sp"
+                android:layout_marginStart="4dp" />
+        </LinearLayout>
+
+        <!-- Row 4: Stealth + Live Video -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="12dp">
+
+            <Button
+                android:id="@+id/btnStealth"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="👻 Stealth"
+                android:textSize="11sp"
+                android:layout_marginEnd="4dp" />
+
+            <Button
+                android:id="@+id/btnLiveVideo"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="📹 Live Video"
+                android:textSize="11sp"
+                android:layout_marginStart="4dp" />
+        </LinearLayout>
+
+        <!-- Live Listen Card -->
         <androidx.cardview.widget.CardView
             android:id="@+id/cardLiveListen"
             android:layout_width="match_parent"
@@ -94,7 +180,6 @@
                 android:padding="16dp">
 
                 <TextView
-                    android:id="@+id/tvListenStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="🔴 Listening live..."
@@ -170,14 +255,13 @@
             </LinearLayout>
         </androidx.cardview.widget.CardView>
 
-        <!-- Notifications Button -->
+        <!-- Notifications -->
         <Button
             android:id="@+id/btnViewNotifications"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="🔔 View Notifications"
-            android:textSize="14sp"
-            android:layout_marginTop="4dp" />
+            android:textSize="14sp" />
 
     </LinearLayout>
 </ScrollView>

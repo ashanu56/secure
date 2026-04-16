@@ -1,0 +1,442 @@
+package com.voicerecorder.app;
+
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.media.MediaMuxer;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.View;
+import android.widget.Button;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+
+import com.google.firebase.database.DataSnapshot;
+import com.google.firebase.database.DatabaseError;
+import com.google.firebase.database.DatabaseReference;
+import com.google.firebase.database.FirebaseDatabase;
+import com.google.firebase.database.ValueEventListener;
+
+import org.webrtc.*;
+
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
+public class LiveVideoActivity extends AppCompatActivity {
+
+    private static final String TAG = "LiveVideoActivity";
+
+    private String deviceId;
+    private DatabaseReference rtcRef;
+    private PeerConnection peerConnection;
+    private SurfaceViewRenderer videoView;
+    private ValueEventListener answerListener;
+    private ValueEventListener iceListener;
+    private boolean useFrontCamera = true;
+
+    // Recording
+    private boolean isRecording = false;
+    private VideoTrack remoteVideoTrack;
+    private MediaCodec encoder;
+    private MediaMuxer muxer;
+    private int videoTrackIndex = -1;
+    private boolean muxerStarted = false;
+    private VideoSink recordingSink;
+    private String currentRecordingPath;
+    private Button btnRecord;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_live_video);
+
+        deviceId = getIntent().getStringExtra("device_id");
+        if (deviceId == null) { finish(); return; }
+
+        setTitle("📹 Live Camera");
+
+        rtcRef = FirebaseDatabase.getInstance().getReference("devices/" + deviceId + "/webrtc");
+        videoView = findViewById(R.id.videoView);
+        Button btnFront = findViewById(R.id.btnFrontCam);
+        Button btnBack = findViewById(R.id.btnBackCam);
+        Button btnStop = findViewById(R.id.btnStopVideo);
+        btnRecord = findViewById(R.id.btnRecord);
+        TextView tvStatus = findViewById(R.id.tvVideoStatus);
+
+        try {
+            WebRTCHelper.initialize(this);
+            videoView.init(WebRTCHelper.getEglBase().getEglBaseContext(), null);
+            videoView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT);
+        } catch (Exception e) {
+            Log.e(TAG, "WebRTC init failed: " + e.getMessage());
+        }
+
+        btnFront.setOnClickListener(v -> {
+            useFrontCamera = true;
+            tvStatus.setText("Connecting to front camera...");
+            switchCamera();
+        });
+
+        btnBack.setOnClickListener(v -> {
+            useFrontCamera = false;
+            tvStatus.setText("Connecting to back camera...");
+            switchCamera();
+        });
+
+        btnStop.setOnClickListener(v -> {
+            stopRecording();
+            stopViewing();
+            tvStatus.setText("Stopped");
+        });
+
+        btnRecord.setOnClickListener(v -> {
+            if (!isRecording) {
+                startRecording();
+            } else {
+                stopRecording();
+            }
+        });
+    }
+
+    // ==================== CAMERA SWITCH ====================
+
+    private void switchCamera() {
+        stopRecording();
+        stopViewing();
+        new Handler(Looper.getMainLooper()).postDelayed(this::startViewing, 1500);
+    }
+
+    // ==================== RECORDING ====================
+
+    private void startRecording() {
+        if (remoteVideoTrack == null) {
+            Toast.makeText(this, "No video stream to record", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        try {
+            String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date());
+            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "SecureRecordings");
+            if (!dir.exists()) dir.mkdirs();
+            currentRecordingPath = new File(dir, "REC_" + timestamp + ".mp4").getAbsolutePath();
+
+            // Setup encoder
+            MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 640, 480);
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+            format.setInteger(MediaFormat.KEY_BIT_RATE, 2000000);
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, 15);
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            encoder.start();
+
+            muxer = new MediaMuxer(currentRecordingPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            videoTrackIndex = -1;
+            muxerStarted = false;
+
+            // Add a VideoSink to capture frames
+            recordingSink = new VideoSink() {
+                @Override
+                public void onFrame(VideoFrame frame) {
+                    if (!isRecording || encoder == null) return;
+                    try {
+                        encodeFrame(frame);
+                    } catch (Exception e) {
+                        Log.e(TAG, "Encode frame error: " + e.getMessage());
+                    }
+                }
+            };
+            remoteVideoTrack.addSink(recordingSink);
+
+            isRecording = true;
+            btnRecord.setText("⏹ Stop Rec");
+            Toast.makeText(this, "Recording started", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Log.e(TAG, "Start recording failed: " + e.getMessage());
+            Toast.makeText(this, "Recording failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            cleanupRecording();
+        }
+    }
+
+    private void encodeFrame(VideoFrame frame) {
+        if (encoder == null || !isRecording) return;
+
+        try {
+            VideoFrame.I420Buffer i420 = frame.getBuffer().toI420();
+            int width = i420.getWidth();
+            int height = i420.getHeight();
+
+            int inputIndex = encoder.dequeueInputBuffer(0);
+            if (inputIndex >= 0) {
+                ByteBuffer inputBuffer = encoder.getInputBuffer(inputIndex);
+                if (inputBuffer != null) {
+                    inputBuffer.clear();
+                    // Copy Y, U, V planes
+                    ByteBuffer yBuf = i420.getDataY();
+                    ByteBuffer uBuf = i420.getDataU();
+                    ByteBuffer vBuf = i420.getDataV();
+
+                    byte[] yData = new byte[yBuf.remaining()];
+                    byte[] uData = new byte[uBuf.remaining()];
+                    byte[] vData = new byte[vBuf.remaining()];
+                    yBuf.get(yData);
+                    uBuf.get(uData);
+                    vBuf.get(vData);
+
+                    // NV12 format: Y plane + interleaved UV
+                    inputBuffer.put(yData);
+                    for (int i = 0; i < uData.length; i++) {
+                        inputBuffer.put(uData[i]);
+                        if (i < vData.length) inputBuffer.put(vData[i]);
+                    }
+
+                    long pts = frame.getTimestampNs() / 1000; // ns to us
+                    encoder.queueInputBuffer(inputIndex, 0, inputBuffer.position(), pts, 0);
+                }
+            }
+            i420.release();
+
+            // Drain output
+            MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+            int outputIndex;
+            while ((outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0)) >= 0) {
+                ByteBuffer outputBuffer = encoder.getOutputBuffer(outputIndex);
+                if (outputBuffer != null && bufferInfo.size > 0) {
+                    if (!muxerStarted) {
+                        MediaFormat outputFormat = encoder.getOutputFormat();
+                        videoTrackIndex = muxer.addTrack(outputFormat);
+                        muxer.start();
+                        muxerStarted = true;
+                    }
+                    outputBuffer.position(bufferInfo.offset);
+                    outputBuffer.limit(bufferInfo.offset + bufferInfo.size);
+                    muxer.writeSampleData(videoTrackIndex, outputBuffer, bufferInfo);
+                }
+                encoder.releaseOutputBuffer(outputIndex, false);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "encodeFrame error: " + e.getMessage());
+        }
+    }
+
+    private void stopRecording() {
+        if (!isRecording) return;
+        isRecording = false;
+
+        try {
+            if (remoteVideoTrack != null && recordingSink != null) {
+                remoteVideoTrack.removeSink(recordingSink);
+            }
+        } catch (Exception e) {}
+        recordingSink = null;
+
+        cleanupRecording();
+
+        runOnUiThread(() -> {
+            btnRecord.setText("🔴 Record");
+            if (currentRecordingPath != null) {
+                Toast.makeText(this, "Saved: " + currentRecordingPath, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private void cleanupRecording() {
+        try { if (encoder != null) { encoder.stop(); encoder.release(); } } catch (Exception e) {}
+        encoder = null;
+        try { if (muxer != null && muxerStarted) { muxer.stop(); muxer.release(); } } catch (Exception e) {}
+        muxer = null;
+        muxerStarted = false;
+        videoTrackIndex = -1;
+    }
+
+    // ==================== WEBRTC ====================
+
+    private void startViewing() {
+        stopRecording();
+        stopViewing();
+
+        PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(WebRTCHelper.ICE_SERVERS);
+        config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+
+        peerConnection = WebRTCHelper.getFactory().createPeerConnection(config, new PeerConnection.Observer() {
+            @Override
+            public void onIceCandidate(IceCandidate candidate) {
+                Map<String, Object> data = new HashMap<>();
+                data.put("sdpMid", candidate.sdpMid);
+                data.put("sdpMLineIndex", candidate.sdpMLineIndex);
+                data.put("sdp", candidate.sdp);
+                rtcRef.child("admin_candidates").push().setValue(data);
+            }
+
+            @Override
+            public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
+                Log.d(TAG, "ICE state: " + state);
+                runOnUiThread(() -> {
+                    TextView tv = findViewById(R.id.tvVideoStatus);
+                    switch (state) {
+                        case CONNECTED:
+                            tv.setText("🟢 Connected - Live");
+                            btnRecord.setVisibility(View.VISIBLE);
+                            break;
+                        case DISCONNECTED:
+                        case FAILED:
+                            tv.setText("🔴 Disconnected");
+                            stopRecording();
+                            stopViewing();
+                            break;
+                        case CHECKING:
+                            tv.setText("Connecting...");
+                            break;
+                    }
+                });
+            }
+
+            @Override
+            public void onAddTrack(RtpReceiver receiver, MediaStream[] streams) {
+                MediaStreamTrack track = receiver.track();
+                if (track instanceof VideoTrack) {
+                    Log.d(TAG, "Video track received");
+                    remoteVideoTrack = (VideoTrack) track;
+                    runOnUiThread(() -> {
+                        remoteVideoTrack.addSink(videoView);
+                        videoView.setVisibility(View.VISIBLE);
+                        findViewById(R.id.tvNoVideo).setVisibility(View.GONE);
+                    });
+                }
+            }
+
+            @Override public void onSignalingChange(PeerConnection.SignalingState s) {}
+            @Override public void onIceConnectionReceivingChange(boolean b) {}
+            @Override public void onIceGatheringChange(PeerConnection.IceGatheringState s) {}
+            @Override public void onAddStream(MediaStream s) {}
+            @Override public void onRemoveStream(MediaStream s) {}
+            @Override public void onDataChannel(DataChannel d) {}
+            @Override public void onRenegotiationNeeded() {}
+            @Override public void onIceCandidatesRemoved(IceCandidate[] candidates) {}
+        });
+
+        if (peerConnection == null) {
+            Toast.makeText(this, "Failed to create connection", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        peerConnection.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY));
+        peerConnection.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+                new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY));
+
+        peerConnection.createOffer(new SdpObserver() {
+            @Override
+            public void onCreateSuccess(SessionDescription offer) {
+                peerConnection.setLocalDescription(new SimpleSdpObserver(), offer);
+                Map<String, Object> data = new HashMap<>();
+                data.put("type", "offer");
+                data.put("sdp", offer.description);
+                data.put("camera", useFrontCamera ? "front" : "back");
+                rtcRef.child("offer").setValue(data);
+                listenForAnswer();
+                listenDeviceCandidates();
+            }
+
+            @Override public void onSetSuccess() {}
+            @Override public void onCreateFailure(String s) { Log.e(TAG, "Create offer failed: " + s); }
+            @Override public void onSetFailure(String s) {}
+        }, new MediaConstraints());
+    }
+
+    private void listenForAnswer() {
+        answerListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (!snapshot.exists() || peerConnection == null) return;
+                String type = snapshot.child("type").getValue(String.class);
+                String sdp = snapshot.child("sdp").getValue(String.class);
+                if (!"answer".equals(type) || sdp == null) return;
+                peerConnection.setRemoteDescription(new SimpleSdpObserver(),
+                        new SessionDescription(SessionDescription.Type.ANSWER, sdp));
+                rtcRef.child("offer").removeValue();
+                rtcRef.child("answer").removeValue();
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        };
+        rtcRef.child("answer").addValueEventListener(answerListener);
+    }
+
+    private void listenDeviceCandidates() {
+        iceListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (peerConnection == null) return;
+                for (DataSnapshot child : snapshot.getChildren()) {
+                    String sdpMid = child.child("sdpMid").getValue(String.class);
+                    Integer sdpMLineIndex = child.child("sdpMLineIndex").getValue(Integer.class);
+                    String sdp = child.child("sdp").getValue(String.class);
+                    if (sdpMid != null && sdpMLineIndex != null && sdp != null) {
+                        peerConnection.addIceCandidate(new IceCandidate(sdpMid, sdpMLineIndex, sdp));
+                    }
+                }
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        };
+        rtcRef.child("device_candidates").addValueEventListener(iceListener);
+    }
+
+    private void stopViewing() {
+        remoteVideoTrack = null;
+        try { if (answerListener != null) { rtcRef.child("answer").removeEventListener(answerListener); answerListener = null; } } catch (Exception e) {}
+        try { if (iceListener != null) { rtcRef.child("device_candidates").removeEventListener(iceListener); iceListener = null; } } catch (Exception e) {}
+        try { if (peerConnection != null) { peerConnection.close(); peerConnection = null; } } catch (Exception e) {}
+        try { rtcRef.removeValue(); } catch (Exception e) {}
+        runOnUiThread(() -> {
+            btnRecord.setVisibility(View.GONE);
+            try {
+                videoView.setVisibility(View.GONE);
+                findViewById(R.id.tvNoVideo).setVisibility(View.VISIBLE);
+            } catch (Exception e) {}
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        try { stopRecording(); } catch (Exception e) {}
+        try { stopViewing(); } catch (Exception e) {}
+        try { if (videoView != null) videoView.release(); } catch (Exception e) {}
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AdminSession.get().onAdminScreenResumed();
+        if (!AdminSession.get().isAuthenticated()) finish();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        AdminSession.get().onAdminScreenPaused();
+    }
+
+    private static class SimpleSdpObserver implements SdpObserver {
+        @Override public void onCreateSuccess(SessionDescription sd) {}
+        @Override public void onSetSuccess() {}
+        @Override public void onCreateFailure(String s) { Log.e(TAG, "SDP fail: " + s); }
+        @Override public void onSetFailure(String s) { Log.e(TAG, "SDP set fail: " + s); }
+    }
+}

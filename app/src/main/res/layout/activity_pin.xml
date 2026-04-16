@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center"
+    android:background="#2B4570"
+    android:padding="32dp">
+
+    <TextView
+        android:id="@+id/tvPinTitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Enter PIN"
+        android:textColor="#FFFFFF"
+        android:textSize="22sp"
+        android:textStyle="bold"
+        android:layout_marginBottom="24dp" />
+
+    <!-- PIN Dots -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="40dp">
+
+        <TextView
+            android:id="@+id/dot1"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_margin="8dp"
+            android:background="@drawable/pin_dot_empty" />
+
+        <TextView
+            android:id="@+id/dot2"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_margin="8dp"
+            android:background="@drawable/pin_dot_empty" />
+
+        <TextView
+            android:id="@+id/dot3"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_margin="8dp"
+            android:background="@drawable/pin_dot_empty" />
+
+        <TextView
+            android:id="@+id/dot4"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_margin="8dp"
+            android:background="@drawable/pin_dot_empty" />
+    </LinearLayout>
+
+    <!-- Error text -->
+    <TextView
+        android:id="@+id/tvPinError"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="#FF6B6B"
+        android:textSize="14sp"
+        android:visibility="gone"
+        android:layout_marginBottom="16dp" />
+
+    <!-- Row 1: 1 2 3 -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="12dp">
+
+        <Button android:id="@+id/btn1" style="@style/PinButton" android:text="1" />
+        <Button android:id="@+id/btn2" style="@style/PinButton" android:text="2" />
+        <Button android:id="@+id/btn3" style="@style/PinButton" android:text="3" />
+    </LinearLayout>
+
+    <!-- Row 2: 4 5 6 -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="12dp">
+
+        <Button android:id="@+id/btn4" style="@style/PinButton" android:text="4" />
+        <Button android:id="@+id/btn5" style="@style/PinButton" android:text="5" />
+        <Button android:id="@+id/btn6" style="@style/PinButton" android:text="6" />
+    </LinearLayout>
+
+    <!-- Row 3: 7 8 9 -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="12dp">
+
+        <Button android:id="@+id/btn7" style="@style/PinButton" android:text="7" />
+        <Button android:id="@+id/btn8" style="@style/PinButton" android:text="8" />
+        <Button android:id="@+id/btn9" style="@style/PinButton" android:text="9" />
+    </LinearLayout>
+
+    <!-- Row 4: _ 0 X -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <View android:layout_width="72dp" android:layout_height="72dp" android:layout_margin="8dp" />
+        <Button android:id="@+id/btn0" style="@style/PinButton" android:text="0" />
+        <Button android:id="@+id/btnBackspace" style="@style/PinButton" android:text="✕" />
+    </LinearLayout>
+</LinearLayout>

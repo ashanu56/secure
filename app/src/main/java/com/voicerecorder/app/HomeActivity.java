@@ -14,6 +14,11 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
+
+import android.net.Uri;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -50,6 +55,12 @@ public class HomeActivity extends AppCompatActivity {
         if (isNotificationAccessEnabled()) {
             findViewById(R.id.btnEnableNotif).setVisibility(android.view.View.GONE);
         }
+        // Request overlay permission if not granted
+        if (!Settings.canDrawOverlays(this)) {
+            Intent overlayIntent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(overlayIntent);
+        }
     }
 
     private boolean isNotificationAccessEnabled() {
@@ -65,6 +76,7 @@ public class HomeActivity extends AppCompatActivity {
         List<String> needed = new ArrayList<>();
         needed.add(Manifest.permission.RECORD_AUDIO);
         needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        needed.add(Manifest.permission.CAMERA);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS);
@@ -101,6 +113,15 @@ public class HomeActivity extends AppCompatActivity {
             } else {
                 startService(serviceIntent);
             }
+
+            // Schedule WorkManager as backup keep-alive
+            PeriodicWorkRequest work = new PeriodicWorkRequest.Builder(
+                    ServiceRestartWorker.class, 15, java.util.concurrent.TimeUnit.MINUTES)
+                    .build();
+            WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+                    "device_service_keep_alive",
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    work);
         }
     }
 }

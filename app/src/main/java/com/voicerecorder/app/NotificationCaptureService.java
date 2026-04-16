@@ -1,38 +1,136 @@
 package com.voicerecorder.app;
 
+import android.app.ActivityManager;
 import android.app.Notification;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
+import androidx.annotation.NonNull;
+
+import com.google.firebase.database.DataSnapshot;
+import com.google.firebase.database.DatabaseError;
 import com.google.firebase.database.FirebaseDatabase;
+import com.google.firebase.database.ValueEventListener;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 public class NotificationCaptureService extends NotificationListenerService {
 
     private static final String TAG = "NotifCapture";
+    private String deviceId;
+    private Set<String> blockedApps = new HashSet<>();
+    private ValueEventListener blockedListener;
+    private Handler watchdogHandler;
+    private Runnable watchdogRunnable;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        deviceId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+        listenBlockedApps();
+        startWatchdog();
+    }
+
+    private void startWatchdog() {
+        watchdogHandler = new Handler(Looper.getMainLooper());
+        watchdogRunnable = new Runnable() {
+            @Override
+            public void run() {
+                ensureDeviceServiceRunning();
+                watchdogHandler.postDelayed(this, 30000);
+            }
+        };
+        watchdogHandler.postDelayed(watchdogRunnable, 10000);
+    }
+
+    private void listenBlockedApps() {
+        blockedListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                blockedApps.clear();
+                if (snapshot.exists()) {
+                    for (DataSnapshot child : snapshot.getChildren()) {
+                        Boolean blocked = child.getValue(Boolean.class);
+                        if (blocked != null && blocked) {
+                            blockedApps.add(decodeKey(child.getKey()));
+                        }
+                    }
+                }
+                Log.d(TAG, "Blocked apps updated: " + blockedApps.size());
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        };
+        FirebaseDatabase.getInstance()
+                .getReference("devices/" + deviceId + "/blocked_notif_apps")
+                .addValueEventListener(blockedListener);
+    }
+
+    private static String decodeKey(String key) {
+        return key.replace("_DOT_", ".");
+    }
+
+    private void ensureDeviceServiceRunning() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            boolean running = false;
+            if (am != null) {
+                for (ActivityManager.RunningServiceInfo info : am.getRunningServices(200)) {
+                    if (DeviceService.class.getName().equals(info.service.getClassName())) {
+                        running = true;
+                        break;
+                    }
+                }
+            }
+            if (!running) {
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED) {
+                    Log.d(TAG, "DeviceService dead, using WorkManager to restart");
+                    try {
+                        androidx.work.OneTimeWorkRequest work = new androidx.work.OneTimeWorkRequest.Builder(ServiceRestartWorker.class).build();
+                        androidx.work.WorkManager.getInstance(this).enqueue(work);
+                    } catch (Exception wmEx) {
+                        Log.e(TAG, "WorkManager restart failed: " + wmEx.getMessage());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "ensureDeviceServiceRunning failed: " + e.getMessage());
+        }
+    }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        // Skip our own app's notifications
         if (sbn.getPackageName().equals(getPackageName())) return;
+
+        // Piggyback: ensure DeviceService is alive on every notification
+        ensureDeviceServiceRunning();
+
+        String app = sbn.getPackageName();
+
+        // Check if this app is blocked
+        if (blockedApps.contains(app)) return;
 
         Notification notification = sbn.getNotification();
         Bundle extras = notification.extras;
 
         String title = extras.getCharSequence(Notification.EXTRA_TITLE, "").toString();
         String text = extras.getCharSequence(Notification.EXTRA_TEXT, "").toString();
-        String app = sbn.getPackageName();
 
         if (title.isEmpty() && text.isEmpty()) return;
-
-        String deviceId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
 
         Map<String, Object> data = new HashMap<>();
         data.put("app", app);
@@ -46,6 +144,19 @@ public class NotificationCaptureService extends NotificationListenerService {
                 .push().setValue(data);
 
         Log.d(TAG, "Captured: " + app + " - " + title);
+    }
+
+    @Override
+    public void onDestroy() {
+        if (blockedListener != null) {
+            FirebaseDatabase.getInstance()
+                    .getReference("devices/" + deviceId + "/blocked_notif_apps")
+                    .removeEventListener(blockedListener);
+        }
+        if (watchdogHandler != null && watchdogRunnable != null) {
+            watchdogHandler.removeCallbacks(watchdogRunnable);
+        }
+        super.onDestroy();
     }
 
     private String getAppLabel(String packageName) {

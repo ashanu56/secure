@@ -21,6 +21,15 @@
             android:textStyle="bold" />
 
         <Button
+            android:id="@+id/btnManageBlocked"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:text="🚫 Blocked"
+            android:textSize="11sp"
+            android:layout_marginEnd="4dp"
+            style="?attr/borderlessButtonStyle" />
+
+        <Button
             android:id="@+id/btnClearAll"
             android:layout_width="wrap_content"
             android:layout_height="36dp"

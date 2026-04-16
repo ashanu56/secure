@@ -22,13 +22,13 @@ import com.google.firebase.database.DatabaseReference;
 import com.google.firebase.database.FirebaseDatabase;
 import com.google.firebase.database.ValueEventListener;
 
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 public class DeviceListActivity extends AppCompatActivity {
+
+    private static final int PIN_REQUEST = 200;
 
     private final List<String> deviceIds = new ArrayList<>();
     private final List<Map<String, Object>> deviceStatuses = new ArrayList<>();
@@ -65,26 +65,9 @@ public class DeviceListActivity extends AppCompatActivity {
                     @Override
                     public void onDataChange(@NonNull DataSnapshot snapshot) {
                         String masterHash = snapshot.getValue(String.class);
-
-                        if (masterHash == null) {
-                            showPinDialog("Set Master Admin PIN", pin -> {
-                                FirebaseDatabase.getInstance().getReference("admin/pin_hash")
-                                        .setValue(hashPin(pin));
-                                Toast.makeText(DeviceListActivity.this, "Master PIN set!", Toast.LENGTH_SHORT).show();
-                                AdminSession.get().setAuthenticated(true);
-                                initDeviceList();
-                            });
-                        } else {
-                            showPinDialog("Enter Admin PIN", pin -> {
-                                if (hashPin(pin).equals(masterHash)) {
-                                    AdminSession.get().setAuthenticated(true);
-                                    initDeviceList();
-                                } else {
-                                    Toast.makeText(DeviceListActivity.this, "Wrong PIN", Toast.LENGTH_SHORT).show();
-                                    finish();
-                                }
-                            });
-                        }
+                        Intent intent = new Intent(DeviceListActivity.this, PinActivity.class);
+                        intent.putExtra("mode", masterHash == null ? PinActivity.MODE_SET : PinActivity.MODE_VERIFY);
+                        startActivityForResult(intent, PIN_REQUEST);
                     }
 
                     @Override
@@ -95,74 +78,17 @@ public class DeviceListActivity extends AppCompatActivity {
                 });
     }
 
-    private void showPinDialog(String title, PinCallback callback) {
-        EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        input.setHint("4-digit PIN");
-
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setView(input)
-                .setCancelable(false)
-                .setPositiveButton("OK", (d, w) -> {
-                    String pin = input.getText().toString().trim();
-                    if (pin.length() == 4) {
-                        callback.onPin(pin);
-                    } else {
-                        Toast.makeText(this, "PIN must be 4 digits", Toast.LENGTH_SHORT).show();
-                        finish();
-                    }
-                })
-                .setNegativeButton("Cancel", (d, w) -> finish())
-                .show();
-    }
-
-    private void showChangePinDialog() {
-        // First verify current PIN
-        showPinDialog("Enter Current PIN", currentPin -> {
-            FirebaseDatabase.getInstance().getReference("admin/pin_hash")
-                    .addListenerForSingleValueEvent(new ValueEventListener() {
-                        @Override
-                        public void onDataChange(@NonNull DataSnapshot snapshot) {
-                            String savedHash = snapshot.getValue(String.class);
-                            if (savedHash != null && hashPin(currentPin).equals(savedHash)) {
-                                // Current PIN correct, ask for new PIN
-                                showPinDialog("Enter New PIN", newPin -> {
-                                    // Confirm new PIN
-                                    showPinDialog("Confirm New PIN", confirmPin -> {
-                                        if (newPin.equals(confirmPin)) {
-                                            FirebaseDatabase.getInstance().getReference("admin/pin_hash")
-                                                    .setValue(hashPin(newPin));
-                                            Toast.makeText(DeviceListActivity.this, "PIN changed!", Toast.LENGTH_SHORT).show();
-                                        } else {
-                                            Toast.makeText(DeviceListActivity.this, "PINs don't match", Toast.LENGTH_SHORT).show();
-                                        }
-                                    });
-                                });
-                            } else {
-                                Toast.makeText(DeviceListActivity.this, "Wrong current PIN", Toast.LENGTH_SHORT).show();
-                            }
-                        }
-
-                        @Override
-                        public void onCancelled(@NonNull DatabaseError error) {}
-                    });
-        });
-    }
-
-    private String hashPin(String pin) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] hash = md.digest(pin.getBytes());
-            StringBuilder sb = new StringBuilder();
-            for (byte b : hash) sb.append(String.format("%02x", b));
-            return sb.toString();
-        } catch (NoSuchAlgorithmException e) {
-            return pin;
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PIN_REQUEST) {
+            if (resultCode == RESULT_OK) {
+                initDeviceList();
+            } else {
+                finish();
+            }
         }
     }
-
-    private interface PinCallback { void onPin(String pin); }
 
     @SuppressWarnings("unchecked")
     private void initDeviceList() {
@@ -170,8 +96,11 @@ public class DeviceListActivity extends AppCompatActivity {
         setContentView(R.layout.activity_device_list);
         setTitle("🛡 Devices");
 
-        // Change PIN button
-        findViewById(R.id.btnChangePin).setOnClickListener(v -> showChangePinDialog());
+        findViewById(R.id.btnChangePin).setOnClickListener(v -> {
+            Intent intent = new Intent(this, PinActivity.class);
+            intent.putExtra("mode", PinActivity.MODE_CHANGE_VERIFY);
+            startActivity(intent);
+        });
 
         RecyclerView rv = findViewById(R.id.rvDevices);
         rv.setLayoutManager(new LinearLayoutManager(this));
