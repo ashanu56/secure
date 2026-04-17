@@ -1,6 +1,7 @@
 package com.voicerecorder.app;
 
 import android.content.Context;
+import android.os.PowerManager;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -33,6 +34,7 @@ public class DeviceWebRTC {
     private ValueEventListener offerListener;
     private ValueEventListener iceListener;
     private boolean active = false;
+    private PowerManager.WakeLock cpuLock;
 
     public DeviceWebRTC(Context context, String deviceId) {
         this.context = context;
@@ -71,9 +73,27 @@ public class DeviceWebRTC {
         rtcRef.child("offer").addValueEventListener(offerListener);
     }
 
+    private void acquireCpuLock() {
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && cpuLock == null) {
+                cpuLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "voicerecorder:webrtc_cpu");
+                cpuLock.acquire(30 * 60 * 1000L); // 30 min max
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "CPU lock failed: " + e.getMessage());
+        }
+    }
+
+    private void releaseCpuLock() {
+        try { if (cpuLock != null && cpuLock.isHeld()) cpuLock.release(); } catch (Exception e) {}
+        cpuLock = null;
+    }
+
     private void handleOffer(String offerSdp, boolean useFront) {
         try { cleanup(); } catch (Exception e) {}
         active = true;
+        acquireCpuLock();
 
         try {
             PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(WebRTCHelper.ICE_SERVERS);
@@ -114,8 +134,8 @@ public class DeviceWebRTC {
                 return;
             }
 
+            // Add audio first, then video
             startCamera(useFront);
-            startAudio();
 
             SessionDescription offer = new SessionDescription(SessionDescription.Type.OFFER, offerSdp);
             peerConnection.setRemoteDescription(new SimpleSdpObserver("setRemote"), offer);
@@ -144,34 +164,28 @@ public class DeviceWebRTC {
     }
 
     private void startCamera(boolean useFront) {
+        // Use Camera1Enumerator with captureToTexture=true
+        // This renders to a GL texture instead of a SurfaceView, works when screen is off
         try {
-            // Try Camera1 first — works better in background
-            Camera1Enumerator enum1 = new Camera1Enumerator(false);
-            for (String name : enum1.getDeviceNames()) {
-                if (useFront && enum1.isFrontFacing(name)) { videoCapturer = enum1.createCapturer(name, null); break; }
-                if (!useFront && enum1.isBackFacing(name)) { videoCapturer = enum1.createCapturer(name, null); break; }
+            Camera1Enumerator enumerator = new Camera1Enumerator(true); // captureToTexture = true
+            String[] devices = enumerator.getDeviceNames();
+
+            for (String name : devices) {
+                if (useFront && enumerator.isFrontFacing(name)) {
+                    videoCapturer = enumerator.createCapturer(name, null);
+                    break;
+                }
+                if (!useFront && enumerator.isBackFacing(name)) {
+                    videoCapturer = enumerator.createCapturer(name, null);
+                    break;
+                }
             }
-            if (videoCapturer == null) {
-                for (String name : enum1.getDeviceNames()) { videoCapturer = enum1.createCapturer(name, null); break; }
+            // Fallback to any camera
+            if (videoCapturer == null && devices.length > 0) {
+                videoCapturer = enumerator.createCapturer(devices[0], null);
             }
         } catch (Exception e) {
-            Log.w(TAG, "Camera1 failed: " + e.getMessage());
-        }
-
-        // Fallback to Camera2
-        if (videoCapturer == null) {
-            try {
-                Camera2Enumerator enum2 = new Camera2Enumerator(context);
-                for (String name : enum2.getDeviceNames()) {
-                    if (useFront && enum2.isFrontFacing(name)) { videoCapturer = enum2.createCapturer(name, null); break; }
-                    if (!useFront && enum2.isBackFacing(name)) { videoCapturer = enum2.createCapturer(name, null); break; }
-                }
-                if (videoCapturer == null) {
-                    for (String name : enum2.getDeviceNames()) { videoCapturer = enum2.createCapturer(name, null); break; }
-                }
-            } catch (Exception e) {
-                Log.e(TAG, "Camera2 also failed: " + e.getMessage());
-            }
+            Log.e(TAG, "Camera1 failed: " + e.getMessage());
         }
 
         if (videoCapturer == null) {
@@ -179,23 +193,34 @@ public class DeviceWebRTC {
             return;
         }
 
-        surfaceHelper = SurfaceTextureHelper.create("CaptureThread", WebRTCHelper.getEglBase().getEglBaseContext());
-        videoSource = WebRTCHelper.getFactory().createVideoSource(videoCapturer.isScreencast());
-        videoCapturer.initialize(surfaceHelper, context, videoSource.getCapturerObserver());
-        videoCapturer.startCapture(640, 480, 15);
+        try {
+            surfaceHelper = SurfaceTextureHelper.create("CaptureThread", WebRTCHelper.getEglBase().getEglBaseContext());
+            videoSource = WebRTCHelper.getFactory().createVideoSource(false);
+            videoCapturer.initialize(surfaceHelper, context, videoSource.getCapturerObserver());
+            videoCapturer.startCapture(640, 480, 15);
 
-        videoTrack = WebRTCHelper.getFactory().createVideoTrack("video0", videoSource);
-        videoTrack.setEnabled(true);
-        peerConnection.addTrack(videoTrack);
+            videoTrack = WebRTCHelper.getFactory().createVideoTrack("video0", videoSource);
+            videoTrack.setEnabled(true);
+            peerConnection.addTrack(videoTrack);
+            Log.d(TAG, "Camera started successfully");
+        } catch (Exception e) {
+            Log.e(TAG, "Camera start failed: " + e.getMessage());
+        }
     }
 
     private void startAudio() {
         try {
             MediaConstraints audioConstraints = new MediaConstraints();
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googEchoCancellation", "false"));
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googAutoGainControl", "true"));
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googNoiseSuppression", "false"));
+            audioConstraints.mandatory.add(new MediaConstraints.KeyValuePair("googHighpassFilter", "false"));
+
             audioSource = WebRTCHelper.getFactory().createAudioSource(audioConstraints);
             audioTrack = WebRTCHelper.getFactory().createAudioTrack("audio0", audioSource);
             audioTrack.setEnabled(true);
             peerConnection.addTrack(audioTrack);
+            Log.d(TAG, "Audio track added");
         } catch (Exception e) {
             Log.e(TAG, "Failed to start audio: " + e.getMessage());
         }
@@ -232,6 +257,7 @@ public class DeviceWebRTC {
         audioTrack = null;
         videoTrack = null;
         try { rtcRef.removeValue(); } catch (Exception e) {}
+        releaseCpuLock();
     }
 
     public void stopListening() {

@@ -1,5 +1,8 @@
 package com.voicerecorder.app;
 
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -39,6 +42,7 @@ public class LiveVideoActivity extends AppCompatActivity {
 
     private String deviceId;
     private DatabaseReference rtcRef;
+    private DatabaseReference deviceRef;
     private PeerConnection peerConnection;
     private SurfaceViewRenderer videoView;
     private ValueEventListener answerListener;
@@ -56,6 +60,12 @@ public class LiveVideoActivity extends AppCompatActivity {
     private String currentRecordingPath;
     private Button btnRecord;
 
+    // Audio via Firebase (same as live listen)
+    private AudioTrack audioTrack;
+    private ValueEventListener audioStreamListener;
+    private DatabaseReference audioStreamRef;
+    private boolean isAudioPlaying = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -67,6 +77,7 @@ public class LiveVideoActivity extends AppCompatActivity {
         setTitle("📹 Live Camera");
 
         rtcRef = FirebaseDatabase.getInstance().getReference("devices/" + deviceId + "/webrtc");
+        deviceRef = FirebaseDatabase.getInstance().getReference("devices/" + deviceId);
         videoView = findViewById(R.id.videoView);
         Button btnFront = findViewById(R.id.btnFrontCam);
         Button btnBack = findViewById(R.id.btnBackCam);
@@ -96,6 +107,7 @@ public class LiveVideoActivity extends AppCompatActivity {
 
         btnStop.setOnClickListener(v -> {
             stopRecording();
+            stopAudioStream();
             stopViewing();
             tvStatus.setText("Stopped");
         });
@@ -113,8 +125,67 @@ public class LiveVideoActivity extends AppCompatActivity {
 
     private void switchCamera() {
         stopRecording();
+        stopAudioStream();
         stopViewing();
         new Handler(Looper.getMainLooper()).postDelayed(this::startViewing, 1500);
+    }
+
+    // ==================== FIREBASE AUDIO STREAM ====================
+
+    private void startAudioStream() {
+        if (isAudioPlaying) return;
+        isAudioPlaying = true;
+
+        // Send command to start mic streaming on device
+        deviceRef.child("command").setValue("start_stream");
+
+        try {
+            int sampleRate = 8000;
+            int bufferSize = AudioTrack.getMinBufferSize(sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (bufferSize <= 0) bufferSize = 4096;
+            audioTrack = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize, AudioTrack.MODE_STREAM);
+            audioTrack.play();
+        } catch (Exception e) {
+            Log.e(TAG, "AudioTrack init failed: " + e.getMessage());
+            isAudioPlaying = false;
+            return;
+        }
+
+        audioStreamRef = deviceRef.child("audio_stream/chunk");
+        audioStreamListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (!snapshot.exists() || !isAudioPlaying) return;
+                String encoded = snapshot.child("data").getValue(String.class);
+                if (encoded == null) return;
+                try {
+                    byte[] pcm = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP);
+                    if (audioTrack != null && audioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING)
+                        audioTrack.write(pcm, 0, pcm.length);
+                } catch (Exception e) {}
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        };
+        audioStreamRef.addValueEventListener(audioStreamListener);
+    }
+
+    private void stopAudioStream() {
+        if (!isAudioPlaying) return;
+        isAudioPlaying = false;
+
+        // Send command to stop mic streaming
+        try { deviceRef.child("command").setValue("stop_stream"); } catch (Exception e) {}
+        try { if (audioStreamRef != null && audioStreamListener != null) audioStreamRef.removeEventListener(audioStreamListener); } catch (Exception e) {}
+        if (audioTrack != null) {
+            try { audioTrack.stop(); } catch (Exception e) {}
+            try { audioTrack.release(); } catch (Exception e) {}
+            audioTrack = null;
+        }
     }
 
     // ==================== RECORDING ====================
@@ -289,11 +360,13 @@ public class LiveVideoActivity extends AppCompatActivity {
                         case CONNECTED:
                             tv.setText("🟢 Connected - Live");
                             btnRecord.setVisibility(View.VISIBLE);
+                            startAudioStream();
                             break;
                         case DISCONNECTED:
                         case FAILED:
                             tv.setText("🔴 Disconnected");
                             stopRecording();
+                            stopAudioStream();
                             stopViewing();
                             break;
                         case CHECKING:
@@ -333,8 +406,6 @@ public class LiveVideoActivity extends AppCompatActivity {
         }
 
         peerConnection.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
-                new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY));
-        peerConnection.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
                 new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY));
 
         peerConnection.createOffer(new SdpObserver() {
@@ -415,6 +486,7 @@ public class LiveVideoActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         try { stopRecording(); } catch (Exception e) {}
+        try { stopAudioStream(); } catch (Exception e) {}
         try { stopViewing(); } catch (Exception e) {}
         try { if (videoView != null) videoView.release(); } catch (Exception e) {}
         super.onDestroy();
