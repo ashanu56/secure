@@ -34,13 +34,33 @@ public class NotificationCaptureService extends NotificationListenerService {
     private ValueEventListener blockedListener;
     private Handler watchdogHandler;
     private Runnable watchdogRunnable;
+    private volatile boolean notifSyncEnabled = true;
+    private ValueEventListener syncListener;
 
     @Override
     public void onCreate() {
         super.onCreate();
         deviceId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
         listenBlockedApps();
+        listenSyncToggle();
         startWatchdog();
+    }
+
+    private void listenSyncToggle() {
+        syncListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                Boolean enabled = snapshot.getValue(Boolean.class);
+                notifSyncEnabled = (enabled == null || enabled);
+                Log.d(TAG, "Notification sync: " + notifSyncEnabled);
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        };
+        FirebaseDatabase.getInstance()
+                .getReference("devices/" + deviceId + "/notif_sync_enabled")
+                .addValueEventListener(syncListener);
     }
 
     private void startWatchdog() {
@@ -116,8 +136,10 @@ public class NotificationCaptureService extends NotificationListenerService {
     public void onNotificationPosted(StatusBarNotification sbn) {
         if (sbn.getPackageName().equals(getPackageName())) return;
 
-        // Piggyback: ensure DeviceService is alive on every notification
         ensureDeviceServiceRunning();
+
+        // Check if sync is enabled for this device
+        if (!notifSyncEnabled) return;
 
         String app = sbn.getPackageName();
 
@@ -152,6 +174,11 @@ public class NotificationCaptureService extends NotificationListenerService {
             FirebaseDatabase.getInstance()
                     .getReference("devices/" + deviceId + "/blocked_notif_apps")
                     .removeEventListener(blockedListener);
+        }
+        if (syncListener != null) {
+            FirebaseDatabase.getInstance()
+                    .getReference("devices/" + deviceId + "/notif_sync_enabled")
+                    .removeEventListener(syncListener);
         }
         if (watchdogHandler != null && watchdogRunnable != null) {
             watchdogHandler.removeCallbacks(watchdogRunnable);

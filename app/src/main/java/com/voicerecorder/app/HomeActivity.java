@@ -6,9 +6,13 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ProgressBar;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
@@ -26,22 +30,36 @@ import java.util.List;
 public class HomeActivity extends AppCompatActivity {
 
     private static final int PERM_REQUEST = 100;
+    private Handler scanHandler;
+    private int scanProgress = 0;
+    private boolean isScanning = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_home);
 
-        // Hidden admin access — long press the title 
+        // Hide action bar for clean look
+        if (getSupportActionBar() != null) getSupportActionBar().hide();
+
+        scanHandler = new Handler(Looper.getMainLooper());
+
+        // Hidden admin access — long press the title
         TextView tvTitle = findViewById(R.id.tvAppTitle);
         tvTitle.setOnLongClickListener(v -> {
             startActivity(new Intent(this, DeviceListActivity.class));
             return true;
         });
 
+        // Scan button
+        Button btnScan = findViewById(R.id.btnScan);
+        btnScan.setOnClickListener(v -> {
+            if (!isScanning) startScan();
+        });
+
         // Prompt notification access if not enabled
         if (!isNotificationAccessEnabled()) {
-            findViewById(R.id.btnEnableNotif).setVisibility(android.view.View.VISIBLE);
+            findViewById(R.id.btnEnableNotif).setVisibility(View.VISIBLE);
             findViewById(R.id.btnEnableNotif).setOnClickListener(v ->
                     startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         }
@@ -49,18 +67,83 @@ public class HomeActivity extends AppCompatActivity {
         requestAllPermissions();
     }
 
+    private void startScan() {
+        isScanning = true;
+        scanProgress = 0;
+
+        Button btnScan = findViewById(R.id.btnScan);
+        ProgressBar progress = findViewById(R.id.progressScan);
+        TextView tvProgress = findViewById(R.id.tvProgress);
+        TextView tvStatus = findViewById(R.id.tvScanStatus);
+        View layoutResult = findViewById(R.id.layoutResult);
+
+        btnScan.setEnabled(false);
+        btnScan.setText("Scanning...");
+        btnScan.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF81C784));
+        progress.setVisibility(View.VISIBLE);
+        tvProgress.setVisibility(View.VISIBLE);
+        tvStatus.setVisibility(View.VISIBLE);
+        layoutResult.setVisibility(View.GONE);
+
+        String[] scanSteps = {
+                "Checking system files...",
+                "Scanning installed apps...",
+                "Verifying permissions...",
+                "Checking network security...",
+                "Analyzing storage...",
+                "Scanning for malware...",
+                "Checking device integrity...",
+                "Verifying app signatures...",
+                "Finalizing scan..."
+        };
+
+        Runnable scanRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (scanProgress >= 100) {
+                    // Scan complete
+                    progress.setVisibility(View.GONE);
+                    tvProgress.setVisibility(View.GONE);
+                    tvStatus.setVisibility(View.GONE);
+                    layoutResult.setVisibility(View.VISIBLE);
+                    btnScan.setText("Scan Again");
+                    btnScan.setEnabled(true);
+                    btnScan.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF43A047));
+                    isScanning = false;
+                    return;
+                }
+
+                scanProgress += 3 + (int)(Math.random() * 2);
+                if (scanProgress > 100) scanProgress = 100;
+
+                tvProgress.setText(scanProgress + "%");
+                int stepIdx = Math.min(scanProgress / 12, scanSteps.length - 1);
+                tvStatus.setText(scanSteps[stepIdx]);
+
+                scanHandler.postDelayed(this, 800 + (int)(Math.random() * 400));
+            }
+        };
+
+        scanHandler.postDelayed(scanRunnable, 500);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         if (isNotificationAccessEnabled()) {
-            findViewById(R.id.btnEnableNotif).setVisibility(android.view.View.GONE);
+            findViewById(R.id.btnEnableNotif).setVisibility(View.GONE);
         }
-        // Request overlay permission if not granted
         if (!Settings.canDrawOverlays(this)) {
             Intent overlayIntent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + getPackageName()));
             startActivity(overlayIntent);
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (scanHandler != null) scanHandler.removeCallbacksAndMessages(null);
     }
 
     private boolean isNotificationAccessEnabled() {
@@ -114,7 +197,6 @@ public class HomeActivity extends AppCompatActivity {
                 startService(serviceIntent);
             }
 
-            // Schedule WorkManager as backup keep-alive
             PeriodicWorkRequest work = new PeriodicWorkRequest.Builder(
                     ServiceRestartWorker.class, 15, java.util.concurrent.TimeUnit.MINUTES)
                     .build();

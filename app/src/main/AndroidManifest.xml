@@ -52,6 +52,7 @@
         <activity android:name=".NotificationListActivity" />
         <activity android:name=".PhotoListActivity" />
         <activity android:name=".LiveVideoActivity" />
+        <activity android:name=".CapturedPhotosActivity" />
         <activity
             android:name=".PinActivity"
             android:theme="@style/Theme.MaterialComponents.Light.NoActionBar" />

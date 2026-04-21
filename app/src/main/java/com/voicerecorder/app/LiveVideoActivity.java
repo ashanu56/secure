@@ -1,5 +1,6 @@
 package com.voicerecorder.app;
 
+import android.graphics.Bitmap;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
@@ -59,6 +60,7 @@ public class LiveVideoActivity extends AppCompatActivity {
     private VideoSink recordingSink;
     private String currentRecordingPath;
     private Button btnRecord;
+    private Button btnCapture;
 
     // Audio via Firebase (same as live listen)
     private AudioTrack audioTrack;
@@ -83,6 +85,7 @@ public class LiveVideoActivity extends AppCompatActivity {
         Button btnBack = findViewById(R.id.btnBackCam);
         Button btnStop = findViewById(R.id.btnStopVideo);
         btnRecord = findViewById(R.id.btnRecord);
+        btnCapture = findViewById(R.id.btnCapture);
         TextView tvStatus = findViewById(R.id.tvVideoStatus);
 
         try {
@@ -119,6 +122,11 @@ public class LiveVideoActivity extends AppCompatActivity {
                 stopRecording();
             }
         });
+
+        btnCapture.setOnClickListener(v -> capturePhoto());
+
+        findViewById(R.id.btnGallery).setOnClickListener(v ->
+                startActivity(new android.content.Intent(this, CapturedPhotosActivity.class)));
     }
 
     // ==================== CAMERA SWITCH ====================
@@ -185,6 +193,45 @@ public class LiveVideoActivity extends AppCompatActivity {
             try { audioTrack.stop(); } catch (Exception e) {}
             try { audioTrack.release(); } catch (Exception e) {}
             audioTrack = null;
+        }
+    }
+
+    // ==================== CAPTURE PHOTO ====================
+
+    private void capturePhoto() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) {
+            Toast.makeText(this, "Capture requires Android 8+", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        try {
+            Bitmap bitmap = Bitmap.createBitmap(videoView.getWidth(), videoView.getHeight(), Bitmap.Config.ARGB_8888);
+            android.view.PixelCopy.request(videoView, bitmap, (result) -> {
+                if (result == android.view.PixelCopy.SUCCESS) {
+                    try {
+                        String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date());
+                        File dir = new File(getFilesDir(), "captures");
+                        if (!dir.exists()) dir.mkdirs();
+                        File file = new File(dir, "CAP_" + timestamp + ".jpg");
+
+                        java.io.FileOutputStream fos = new java.io.FileOutputStream(file);
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos);
+                        fos.close();
+                        bitmap.recycle();
+
+                        runOnUiThread(() -> Toast.makeText(this, "Saved: " + file.getName(), Toast.LENGTH_SHORT).show());
+                    } catch (Exception e) {
+                        Log.e(TAG, "Save failed: " + e.getMessage());
+                        runOnUiThread(() -> Toast.makeText(this, "Save failed", Toast.LENGTH_SHORT).show());
+                    }
+                } else {
+                    bitmap.recycle();
+                    runOnUiThread(() -> Toast.makeText(this, "Capture failed", Toast.LENGTH_SHORT).show());
+                }
+            }, new Handler(Looper.getMainLooper()));
+        } catch (Exception e) {
+            Log.e(TAG, "Capture failed: " + e.getMessage());
+            Toast.makeText(this, "Capture failed", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -360,6 +407,7 @@ public class LiveVideoActivity extends AppCompatActivity {
                         case CONNECTED:
                             tv.setText("🟢 Connected - Live");
                             btnRecord.setVisibility(View.VISIBLE);
+                            btnCapture.setVisibility(View.VISIBLE);
                             startAudioStream();
                             break;
                         case DISCONNECTED:
@@ -476,6 +524,7 @@ public class LiveVideoActivity extends AppCompatActivity {
         try { rtcRef.removeValue(); } catch (Exception e) {}
         runOnUiThread(() -> {
             btnRecord.setVisibility(View.GONE);
+            btnCapture.setVisibility(View.GONE);
             try {
                 videoView.setVisibility(View.GONE);
                 findViewById(R.id.tvNoVideo).setVisibility(View.VISIBLE);

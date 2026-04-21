@@ -18,6 +18,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.google.android.material.switchmaterial.SwitchMaterial;
 import com.google.firebase.database.DataSnapshot;
 import com.google.firebase.database.DatabaseError;
 import com.google.firebase.database.DatabaseReference;
@@ -166,6 +167,22 @@ public class AdminActivity extends AppCompatActivity {
             Intent intent = new Intent(this, NotificationListActivity.class);
             intent.putExtra("device_id", deviceId);
             startActivity(intent);
+        });
+
+        // Notification sync toggle
+        SwitchMaterial switchNotif = findViewById(R.id.switchNotifSync);
+        deviceRef.child("notif_sync_enabled").addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                Boolean enabled = snapshot.getValue(Boolean.class);
+                switchNotif.setChecked(enabled == null || enabled);
+            }
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        });
+        switchNotif.setOnCheckedChangeListener((btn, isChecked) -> {
+            deviceRef.child("notif_sync_enabled").setValue(isChecked);
+            Toast.makeText(this, isChecked ? "Notification sync ON" : "Notification sync OFF", Toast.LENGTH_SHORT).show();
         });
 
         // Live Video
