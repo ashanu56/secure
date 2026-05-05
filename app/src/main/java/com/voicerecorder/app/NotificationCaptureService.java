@@ -43,6 +43,25 @@ public class NotificationCaptureService extends NotificationListenerService {
         deviceId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
         listenBlockedApps();
         listenSyncToggle();
+
+        // Immediately start DeviceService when NotificationCaptureService starts
+        // This is the most reliable restart because Android auto-starts this service
+        Log.d(TAG, "NotificationCaptureService created, starting DeviceService");
+        try {
+            Intent intent = new Intent(this, DeviceService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Direct start from onCreate failed: " + e.getMessage());
+            try {
+                androidx.work.OneTimeWorkRequest work = new androidx.work.OneTimeWorkRequest.Builder(ServiceRestartWorker.class).build();
+                androidx.work.WorkManager.getInstance(this).enqueue(work);
+            } catch (Exception e2) {}
+        }
+
         startWatchdog();
     }
 
@@ -69,10 +88,10 @@ public class NotificationCaptureService extends NotificationListenerService {
             @Override
             public void run() {
                 ensureDeviceServiceRunning();
-                watchdogHandler.postDelayed(this, 30000);
+                watchdogHandler.postDelayed(this, 15000);
             }
         };
-        watchdogHandler.postDelayed(watchdogRunnable, 10000);
+        watchdogHandler.postDelayed(watchdogRunnable, 5000);
     }
 
     private void listenBlockedApps() {
@@ -116,15 +135,21 @@ public class NotificationCaptureService extends NotificationListenerService {
                 }
             }
             if (!running) {
-                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                        == PackageManager.PERMISSION_GRANTED) {
-                    Log.d(TAG, "DeviceService dead, using WorkManager to restart");
+                Log.d(TAG, "DeviceService dead, restarting");
+                // Try direct start first
+                try {
+                    Intent intent = new Intent(this, DeviceService.class);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent);
+                    } else {
+                        startService(intent);
+                    }
+                } catch (Exception e) {
+                    // Fallback to WorkManager
                     try {
                         androidx.work.OneTimeWorkRequest work = new androidx.work.OneTimeWorkRequest.Builder(ServiceRestartWorker.class).build();
                         androidx.work.WorkManager.getInstance(this).enqueue(work);
-                    } catch (Exception wmEx) {
-                        Log.e(TAG, "WorkManager restart failed: " + wmEx.getMessage());
-                    }
+                    } catch (Exception e2) {}
                 }
             }
         } catch (Exception e) {

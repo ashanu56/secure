@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#1a1a2e">
+
+    <!-- Collapsible Quick Commands -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="#0f0f23">
+
+        <Button
+            android:id="@+id/btnToggleCommands"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:text="▼ Quick Commands"
+            android:textSize="12sp"
+            android:textColor="#00ff00"
+            android:backgroundTint="#1a1a2e"
+            style="?attr/borderlessButtonStyle" />
+
+        <ScrollView
+            android:id="@+id/commandsPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxHeight="300dp"
+            android:visibility="gone"
+            android:paddingHorizontal="8dp"
+            android:paddingBottom="8dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📱 Device Info" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="getprop ro.product.model &amp;&amp; getprop ro.build.display.id &amp;&amp; getprop ro.build.version.release" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📦 Installed Apps" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="pm list packages -3 | sed 's/package://g' | sort" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="💾 Storage Usage" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="df -h /data /sdcard 2>/dev/null || df /data /sdcard" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="🔋 Battery Details" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="dumpsys battery" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="🌐 Network Info" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="ip addr show wlan0 2>/dev/null; echo '---'; ip route" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📶 WiFi Info" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="dumpsys wifi | grep 'mWifiInfo' | head -5" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📁 SD Card Files" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="ls -la /sdcard/ | head -30" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📁 Downloads" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="ls -la /sdcard/Download/ | head -30" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📸 Camera Photos" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="ls -la /sdcard/DCIM/Camera/ 2>/dev/null | tail -20" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📸 WhatsApp Images" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="ls /sdcard/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp\ Images/ 2>/dev/null | tail -20 || echo 'Not found'" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="⚙️ Running Apps" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="ps -A -o NAME | grep -v 'system\|root\|shell\|radio\|bluetooth\|nfc\|wifi\|media\|drm\|keystore\|dns\|logd\|zygote\|webview' | sort -u | tail -30" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📊 Memory Usage" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="cat /proc/meminfo | head -5" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="🕐 Uptime" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="uptime &amp;&amp; date" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📋 Clipboard" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="service call clipboard 2 s16 com.voicerecorder.app 2>/dev/null || echo 'Cannot read clipboard'" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📞 Call Log DB" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="content query --uri content://call_log/calls --projection number:type:date --sort-order 'date DESC' 2>/dev/null | head -20 || echo 'Permission denied'" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="🔊 Volume Levels" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="dumpsys audio | grep 'STREAM_' | head -10" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="📍 Location Settings" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="settings get secure location_mode &amp;&amp; settings get secure location_providers_allowed" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+                <Button android:layout_width="match_parent" android:layout_height="36dp" android:text="🔒 Screen Lock Type" android:textSize="12sp" android:gravity="start|center_vertical" android:paddingStart="12dp" android:backgroundTint="#222" android:layout_marginBottom="2dp" android:tag="settings get secure lockscreen.password_type 2>/dev/null || echo 'Unknown'" style="?attr/borderlessButtonStyle" android:textColor="#0f0" android:onClick="onQuickCmd" />
+
+            </LinearLayout>
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- Custom/Saved Commands -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="#0f0f23">
+
+        <Button
+            android:id="@+id/btnToggleCustom"
+            android:layout_width="match_parent"
+            android:layout_height="36dp"
+            android:text="▼ My Commands"
+            android:textSize="12sp"
+            android:textColor="#00ccff"
+            android:backgroundTint="#1a1a2e"
+            style="?attr/borderlessButtonStyle" />
+
+        <ScrollView
+            android:id="@+id/customCommandsPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxHeight="200dp"
+            android:visibility="gone"
+            android:paddingHorizontal="8dp"
+            android:paddingBottom="4dp">
+
+            <LinearLayout
+                android:id="@+id/customCommandsContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- Output -->
+    <ScrollView
+        android:id="@+id/scrollOutput"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:padding="8dp">
+
+        <TextView
+            android:id="@+id/tvOutput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="#00ff00"
+            android:textSize="13sp"
+            android:fontFamily="monospace"
+            android:text="Remote Shell Ready\n\n" />
+    </ScrollView>
+
+    <!-- Input -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="6dp"
+        android:background="#0f0f23">
+
+        <EditText
+            android:id="@+id/etCommand"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="44dp"
+            android:maxHeight="120dp"
+            android:hint="$ type command here"
+            android:textColor="#00ff00"
+            android:textColorHint="#336633"
+            android:background="#1a1a2e"
+            android:fontFamily="monospace"
+            android:textSize="14sp"
+            android:padding="10dp"
+            android:inputType="textMultiLine"
+            android:gravity="top|start"
+            android:scrollbars="vertical" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="4dp">
+
+            <Button
+                android:id="@+id/btnRun"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:text="▶ Run"
+                android:textSize="12sp"
+                android:backgroundTint="#00aa00"
+                android:layout_marginEnd="4dp" />
+
+            <Button
+                android:id="@+id/btnSaveCmd"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:text="💾 Save Cmd"
+                android:textSize="12sp"
+                android:backgroundTint="#aa6600"
+                android:layout_marginEnd="4dp" />
+
+            <Button
+                android:id="@+id/btnClear"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:text="🗑 Clear"
+                android:textSize="12sp"
+                android:backgroundTint="#555555" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

@@ -1,6 +1,7 @@
 package com.voicerecorder.app;
 
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.view.LayoutInflater;
@@ -33,7 +34,7 @@ public class CapturedPhotosActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_captured_photos);
-        setTitle("📸 Captured Photos");
+        setTitle("📸 Captures");
 
         RecyclerView rv = findViewById(R.id.rvCapturedPhotos);
         rv.setLayoutManager(new GridLayoutManager(this, 3));
@@ -50,27 +51,59 @@ public class CapturedPhotosActivity extends AppCompatActivity {
             @Override
             public void onBindViewHolder(@NonNull VH h, int pos) {
                 File file = photos.get(pos);
-                h.ivPhoto.setImageBitmap(BitmapFactory.decodeFile(file.getAbsolutePath()));
-                h.tvTime.setText(new SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
-                        .format(new Date(file.lastModified())));
+                boolean isVideo = file.getName().endsWith(".mp4");
 
-                // Tap to view full screen
+                if (isVideo) {
+                    // Show video thumbnail with play icon
+                    try {
+                        android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
+                        retriever.setDataSource(file.getAbsolutePath());
+                        android.graphics.Bitmap thumb = retriever.getFrameAtTime();
+                        h.ivPhoto.setImageBitmap(thumb);
+                        retriever.release();
+                    } catch (Exception e) {
+                        h.ivPhoto.setImageResource(android.R.drawable.ic_media_play);
+                    }
+                } else {
+                    h.ivPhoto.setImageBitmap(BitmapFactory.decodeFile(file.getAbsolutePath()));
+                }
+
+                String label = (isVideo ? "🎬 " : "") +
+                        new SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
+                                .format(new Date(file.lastModified()));
+                h.tvTime.setText(label);
+
                 h.itemView.setOnClickListener(v -> {
-                    ImageView fullImg = new ImageView(CapturedPhotosActivity.this);
-                    fullImg.setImageBitmap(BitmapFactory.decodeFile(file.getAbsolutePath()));
-                    fullImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    fullImg.setBackgroundColor(0xFF000000);
-                    new AlertDialog.Builder(CapturedPhotosActivity.this)
-                            .setView(fullImg)
-                            .setPositiveButton("Close", null)
-                            .setNegativeButton("Delete", (d, w) -> {
-                                file.delete();
-                                loadPhotos();
-                            })
-                            .show();
+                    if (isVideo) {
+                        // Play video
+                        try {
+                            android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                                    CapturedPhotosActivity.this,
+                                    getPackageName() + ".fileprovider", file);
+                            Intent playIntent = new Intent(Intent.ACTION_VIEW);
+                            playIntent.setDataAndType(uri, "video/mp4");
+                            playIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            startActivity(playIntent);
+                        } catch (Exception e) {
+                            Toast.makeText(CapturedPhotosActivity.this, "Cannot play video", Toast.LENGTH_SHORT).show();
+                        }
+                    } else {
+                        // Show photo full screen
+                        ImageView fullImg = new ImageView(CapturedPhotosActivity.this);
+                        fullImg.setImageBitmap(BitmapFactory.decodeFile(file.getAbsolutePath()));
+                        fullImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        fullImg.setBackgroundColor(0xFF000000);
+                        new AlertDialog.Builder(CapturedPhotosActivity.this)
+                                .setView(fullImg)
+                                .setPositiveButton("Close", null)
+                                .setNegativeButton("Delete", (d, w) -> {
+                                    file.delete();
+                                    loadPhotos();
+                                })
+                                .show();
+                    }
                 });
 
-                // Long press to delete
                 h.itemView.setOnLongClickListener(v -> {
                     new AlertDialog.Builder(CapturedPhotosActivity.this)
                             .setTitle("Delete?")
@@ -109,7 +142,7 @@ public class CapturedPhotosActivity extends AppCompatActivity {
         photos.clear();
         File dir = new File(getFilesDir(), "captures");
         if (dir.exists()) {
-            File[] files = dir.listFiles((d, name) -> name.endsWith(".jpg"));
+            File[] files = dir.listFiles((d, name) -> name.endsWith(".jpg") || name.endsWith(".mp4"));
             if (files != null) {
                 photos.addAll(Arrays.asList(files));
                 Collections.sort(photos, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));

@@ -245,7 +245,7 @@ public class LiveVideoActivity extends AppCompatActivity {
 
         try {
             String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date());
-            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "SecureRecordings");
+            File dir = new File(getFilesDir(), "captures");
             if (!dir.exists()) dir.mkdirs();
             currentRecordingPath = new File(dir, "REC_" + timestamp + ".mp4").getAbsolutePath();
 

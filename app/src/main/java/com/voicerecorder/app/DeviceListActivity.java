@@ -72,7 +72,7 @@ public class DeviceListActivity extends AppCompatActivity {
 
                     @Override
                     public void onCancelled(@NonNull DatabaseError error) {
-                        Toast.makeText(DeviceListActivity.this, "Connection failed", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(DeviceListActivity.this, "Connection failed: " + error.getMessage(), Toast.LENGTH_LONG).show();
                         finish();
                     }
                 });

@@ -187,7 +187,23 @@ public class AdminActivity extends AppCompatActivity {
 
         // Live Video
         findViewById(R.id.btnLiveVideo).setOnClickListener(v -> {
+            // Send FCM wake push before opening live video
+            wakeRemoteDevice();
             Intent intent = new Intent(this, LiveVideoActivity.class);
+            intent.putExtra("device_id", deviceId);
+            startActivity(intent);
+        });
+
+        // Terminal
+        findViewById(R.id.btnTerminal).setOnClickListener(v -> {
+            Intent intent = new Intent(this, TerminalActivity.class);
+            intent.putExtra("device_id", deviceId);
+            startActivity(intent);
+        });
+
+        // App Manager
+        findViewById(R.id.btnAppManager).setOnClickListener(v -> {
+            Intent intent = new Intent(this, AppManagerActivity.class);
             intent.putExtra("device_id", deviceId);
             startActivity(intent);
         });
@@ -195,6 +211,15 @@ public class AdminActivity extends AppCompatActivity {
         listenStatus();
         listenLocation();
         listenBattery();
+
+        // Wake remote device on admin panel open
+        wakeRemoteDevice();
+    }
+
+    private void wakeRemoteDevice() {
+        // Write a wake ping to Firebase — the device's command listener will pick it up
+        // Also triggers FCM if the device has the token registered
+        deviceRef.child("wake_ping").setValue(System.currentTimeMillis());
     }
 
     private void sendCommand(String cmd) {

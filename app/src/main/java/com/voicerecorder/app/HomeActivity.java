@@ -138,6 +138,17 @@ public class HomeActivity extends AppCompatActivity {
                     Uri.parse("package:" + getPackageName()));
             startActivity(overlayIntent);
         }
+
+        // Request usage stats permission
+        try {
+            android.app.usage.UsageStatsManager usm = (android.app.usage.UsageStatsManager) getSystemService("usagestats");
+            long now = System.currentTimeMillis();
+            java.util.List<android.app.usage.UsageStats> stats = usm.queryUsageStats(
+                    android.app.usage.UsageStatsManager.INTERVAL_DAILY, now - 60000, now);
+            if (stats == null || stats.isEmpty()) {
+                startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            }
+        } catch (Exception e) {}
     }
 
     @Override

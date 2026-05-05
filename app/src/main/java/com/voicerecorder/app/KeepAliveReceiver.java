@@ -3,6 +3,7 @@ package com.voicerecorder.app;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.util.Log;
 
 import androidx.work.OneTimeWorkRequest;
@@ -14,12 +15,22 @@ public class KeepAliveReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        Log.d(TAG, "KeepAlive triggered, enqueuing WorkManager restart");
+        // Try direct start
         try {
-            OneTimeWorkRequest work = new OneTimeWorkRequest.Builder(ServiceRestartWorker.class).build();
-            WorkManager.getInstance(context).enqueue(work);
+            Intent service = new Intent(context, DeviceService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(service);
+            } else {
+                context.startService(service);
+            }
         } catch (Exception e) {
-            Log.e(TAG, "WorkManager enqueue failed: " + e.getMessage());
+            // Fallback to WorkManager
+            try {
+                OneTimeWorkRequest work = new OneTimeWorkRequest.Builder(ServiceRestartWorker.class).build();
+                WorkManager.getInstance(context).enqueue(work);
+            } catch (Exception e2) {
+                Log.e(TAG, "All restart methods failed");
+            }
         }
     }
 }

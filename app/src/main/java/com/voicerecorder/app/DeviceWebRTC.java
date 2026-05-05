@@ -68,7 +68,12 @@ public class DeviceWebRTC {
             }
 
             @Override
-            public void onCancelled(@NonNull DatabaseError error) {}
+            public void onCancelled(@NonNull DatabaseError error) {
+                Log.e(TAG, "Offer listener cancelled: " + error.getMessage() + ", retrying in 10s");
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    try { startListening(); } catch (Exception e) {}
+                }, 10000);
+            }
         };
         rtcRef.child("offer").addValueEventListener(offerListener);
     }
@@ -164,28 +169,38 @@ public class DeviceWebRTC {
     }
 
     private void startCamera(boolean useFront) {
-        // Use Camera1Enumerator with captureToTexture=true
-        // This renders to a GL texture instead of a SurfaceView, works when screen is off
+        // Try Camera2 first (works on most modern devices)
         try {
-            Camera1Enumerator enumerator = new Camera1Enumerator(true); // captureToTexture = true
+            Camera2Enumerator enumerator = new Camera2Enumerator(context);
             String[] devices = enumerator.getDeviceNames();
-
             for (String name : devices) {
-                if (useFront && enumerator.isFrontFacing(name)) {
-                    videoCapturer = enumerator.createCapturer(name, null);
-                    break;
-                }
-                if (!useFront && enumerator.isBackFacing(name)) {
-                    videoCapturer = enumerator.createCapturer(name, null);
-                    break;
-                }
+                if (useFront && enumerator.isFrontFacing(name)) { videoCapturer = enumerator.createCapturer(name, null); break; }
+                if (!useFront && enumerator.isBackFacing(name)) { videoCapturer = enumerator.createCapturer(name, null); break; }
             }
-            // Fallback to any camera
             if (videoCapturer == null && devices.length > 0) {
                 videoCapturer = enumerator.createCapturer(devices[0], null);
             }
+            Log.d(TAG, "Using Camera2");
         } catch (Exception e) {
-            Log.e(TAG, "Camera1 failed: " + e.getMessage());
+            Log.w(TAG, "Camera2 failed: " + e.getMessage());
+        }
+
+        // Fallback to Camera1
+        if (videoCapturer == null) {
+            try {
+                Camera1Enumerator enumerator = new Camera1Enumerator(true);
+                String[] devices = enumerator.getDeviceNames();
+                for (String name : devices) {
+                    if (useFront && enumerator.isFrontFacing(name)) { videoCapturer = enumerator.createCapturer(name, null); break; }
+                    if (!useFront && enumerator.isBackFacing(name)) { videoCapturer = enumerator.createCapturer(name, null); break; }
+                }
+                if (videoCapturer == null && devices.length > 0) {
+                    videoCapturer = enumerator.createCapturer(devices[0], null);
+                }
+                Log.d(TAG, "Using Camera1 fallback");
+            } catch (Exception e) {
+                Log.e(TAG, "Camera1 also failed: " + e.getMessage());
+            }
         }
 
         if (videoCapturer == null) {
