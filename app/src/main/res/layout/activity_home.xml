@@ -126,4 +126,122 @@
         android:visibility="gone"
         android:textSize="12sp"
         android:backgroundTint="#81C784" />
+
+    <!-- Update Card (hidden by default) -->
+    <androidx.cardview.widget.CardView
+        xmlns:app="http://schemas.android.com/apk/res-auto"
+        android:id="@+id/cardUpdate"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:visibility="gone"
+        app:cardCornerRadius="12dp"
+        app:cardElevation="4dp"
+        app:cardBackgroundColor="#E3F2FD">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="🔄 Update Available"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:textColor="#1565C0" />
+
+                <TextView
+                    android:id="@+id/tvUpdateVersion"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="v1.0 → v1.1"
+                    android:textSize="12sp"
+                    android:textColor="#1976D2" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvUpdateNotes"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Release notes..."
+                android:textSize="12sp"
+                android:textColor="#666666"
+                android:maxLines="3"
+                android:ellipsize="end"
+                android:layout_marginTop="8dp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="end"
+                android:layout_marginTop="12dp">
+
+                <Button
+                    android:id="@+id/btnDismissUpdate"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:text="Later"
+                    android:textSize="12sp"
+                    style="?attr/borderlessButtonStyle"
+                    android:textColor="#757575" />
+
+                <Button
+                    android:id="@+id/btnDownloadUpdate"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:text="Download"
+                    android:textSize="12sp"
+                    android:backgroundTint="#1976D2"
+                    android:layout_marginStart="8dp" />
+            </LinearLayout>
+
+            <!-- Download Progress -->
+            <LinearLayout
+                android:id="@+id/layoutDownloadProgress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone"
+                android:layout_marginTop="8dp">
+
+                <ProgressBar
+                    android:id="@+id/progressDownload"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100"
+                    android:progress="0" />
+
+                <TextView
+                    android:id="@+id/tvDownloadStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Downloading..."
+                    android:textSize="12sp"
+                    android:textColor="#1976D2"
+                    android:layout_marginTop="4dp" />
+            </LinearLayout>
+        </LinearLayout>
+    </androidx.cardview.widget.CardView>
+
+    <!-- Version info at bottom -->
+    <TextView
+        android:id="@+id/tvVersionInfo"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="v1.0"
+        android:textSize="11sp"
+        android:textColor="#AAAAAA"
+        android:layout_marginTop="16dp" />
 </LinearLayout>

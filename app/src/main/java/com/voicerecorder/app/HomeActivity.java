@@ -13,9 +13,12 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.cardview.widget.CardView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.work.ExistingPeriodicWorkPolicy;
@@ -24,6 +27,7 @@ import androidx.work.WorkManager;
 
 import android.net.Uri;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -33,6 +37,14 @@ public class HomeActivity extends AppCompatActivity {
     private Handler scanHandler;
     private int scanProgress = 0;
     private boolean isScanning = false;
+    
+    // Update components
+    private AppUpdater appUpdater;
+    private CardView cardUpdate;
+    private TextView tvUpdateVersion, tvUpdateNotes, tvDownloadStatus, tvVersionInfo;
+    private Button btnDownloadUpdate, btnDismissUpdate;
+    private View layoutDownloadProgress;
+    private ProgressBar progressDownload;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -64,8 +76,127 @@ public class HomeActivity extends AppCompatActivity {
                     startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         }
 
+        // Initialize update components
+        setupUpdateUI();
+
         requestAllPermissions();
     }
+
+    // ==================== AUTO UPDATE ====================
+
+    private void setupUpdateUI() {
+        appUpdater = new AppUpdater(this);
+        
+        cardUpdate = findViewById(R.id.cardUpdate);
+        tvUpdateVersion = findViewById(R.id.tvUpdateVersion);
+        tvUpdateNotes = findViewById(R.id.tvUpdateNotes);
+        tvDownloadStatus = findViewById(R.id.tvDownloadStatus);
+        tvVersionInfo = findViewById(R.id.tvVersionInfo);
+        btnDownloadUpdate = findViewById(R.id.btnDownloadUpdate);
+        btnDismissUpdate = findViewById(R.id.btnDismissUpdate);
+        layoutDownloadProgress = findViewById(R.id.layoutDownloadProgress);
+        progressDownload = findViewById(R.id.progressDownload);
+
+        // Show current version
+        tvVersionInfo.setText("v" + appUpdater.getCurrentVersion());
+        
+        // Long press version to force check for updates
+        tvVersionInfo.setOnLongClickListener(v -> {
+            Toast.makeText(this, "Checking for updates...", Toast.LENGTH_SHORT).show();
+            checkForUpdates();
+            return true;
+        });
+
+        btnDismissUpdate.setOnClickListener(v -> cardUpdate.setVisibility(View.GONE));
+
+        btnDownloadUpdate.setOnClickListener(v -> {
+            // Check if we can install packages
+            if (!appUpdater.canInstallPackages()) {
+                new AlertDialog.Builder(this)
+                    .setTitle("Permission Required")
+                    .setMessage("To install updates, you need to allow installing from this app.")
+                    .setPositiveButton("Open Settings", (d, w) -> appUpdater.requestInstallPermission())
+                    .setNegativeButton("Cancel", null)
+                    .show();
+                return;
+            }
+            startDownload();
+        });
+
+        // Check for updates on startup (silently)
+        checkForUpdates();
+    }
+
+    private void checkForUpdates() {
+        appUpdater.checkForUpdate(new AppUpdater.UpdateCheckListener() {
+            @Override
+            public void onUpdateAvailable(String newVersion, String currentVersion, String releaseNotes) {
+                cardUpdate.setVisibility(View.VISIBLE);
+                tvUpdateVersion.setText("v" + currentVersion + " → v" + newVersion);
+                
+                // Truncate release notes for display
+                String notes = releaseNotes;
+                if (notes.length() > 150) {
+                    notes = notes.substring(0, 147) + "...";
+                }
+                tvUpdateNotes.setText(notes);
+                
+                // Reset UI state
+                btnDownloadUpdate.setVisibility(View.VISIBLE);
+                btnDismissUpdate.setVisibility(View.VISIBLE);
+                layoutDownloadProgress.setVisibility(View.GONE);
+            }
+
+            @Override
+            public void onNoUpdateAvailable(String currentVersion) {
+                // Silent - no need to show anything
+                cardUpdate.setVisibility(View.GONE);
+            }
+
+            @Override
+            public void onError(String message) {
+                // Silent failure on startup check
+                // Could log or show a subtle indicator
+            }
+        });
+    }
+
+    private void startDownload() {
+        btnDownloadUpdate.setVisibility(View.GONE);
+        btnDismissUpdate.setVisibility(View.GONE);
+        layoutDownloadProgress.setVisibility(View.VISIBLE);
+        progressDownload.setProgress(0);
+        tvDownloadStatus.setText("Starting download...");
+
+        appUpdater.downloadAndInstall(new AppUpdater.DownloadListener() {
+            @Override
+            public void onDownloadStarted() {
+                tvDownloadStatus.setText("Downloading...");
+            }
+
+            @Override
+            public void onDownloadProgress(int percent) {
+                progressDownload.setProgress(percent);
+                tvDownloadStatus.setText("Downloading... " + percent + "%");
+            }
+
+            @Override
+            public void onDownloadComplete(File apkFile) {
+                tvDownloadStatus.setText("Download complete! Installing...");
+                progressDownload.setProgress(100);
+            }
+
+            @Override
+            public void onDownloadFailed(String error) {
+                tvDownloadStatus.setText("Download failed: " + error);
+                btnDownloadUpdate.setVisibility(View.VISIBLE);
+                btnDismissUpdate.setVisibility(View.VISIBLE);
+                Toast.makeText(HomeActivity.this, "Download failed: " + error, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    // ==================== SCAN ====================
 
     private void startScan() {
         isScanning = true;
