@@ -8,6 +8,9 @@
 /captures
 .externalNativeBuild/
 .cxx/
-*.apk
 *.ap_
 *.aab
+
+# Ignore APKs except in the apk/ folder for updates
+*.apk
+!apk/*.apk

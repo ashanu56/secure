@@ -3,6 +3,9 @@ package com.voicerecorder.app;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationManager;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
@@ -17,6 +20,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
 
 import com.google.android.material.switchmaterial.SwitchMaterial;
 import com.google.firebase.database.DataSnapshot;
@@ -27,7 +31,9 @@ import com.google.firebase.database.ValueEventListener;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 
 public class AdminActivity extends AppCompatActivity {
 
@@ -46,6 +52,13 @@ public class AdminActivity extends AppCompatActivity {
     private AudioTrack audioTrack;
     private ValueEventListener streamListener;
     private DatabaseReference streamRef;
+
+    // Track all listeners for cleanup
+    private ValueEventListener statusListener;
+    private ValueEventListener locationListener;
+    private ValueEventListener batteryListener;
+    private ValueEventListener proximityListener;
+    private boolean listenersAttached = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -208,12 +221,93 @@ public class AdminActivity extends AppCompatActivity {
             startActivity(intent);
         });
 
-        listenStatus();
-        listenLocation();
-        listenBattery();
+        setupProximityAlert();
 
         // Wake remote device on admin panel open
         wakeRemoteDevice();
+        
+        // Note: listeners are attached in onResume() for proper lifecycle management
+    }
+
+    // ==================== PROXIMITY ALERT ====================
+
+    private void setupProximityAlert() {
+        SwitchMaterial switchProximity = findViewById(R.id.switchProximity);
+        TextView tvProximityStatus = findViewById(R.id.tvProximityStatus);
+
+        // Load current state
+        deviceRef.child("proximity_alert/enabled").addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                Boolean enabled = snapshot.getValue(Boolean.class);
+                switchProximity.setChecked(enabled != null && enabled);
+            }
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        });
+
+        switchProximity.setOnCheckedChangeListener((btn, isChecked) -> {
+            deviceRef.child("proximity_alert/enabled").setValue(isChecked);
+            Toast.makeText(this, isChecked ? "Proximity alert ON" : "Proximity alert OFF", Toast.LENGTH_SHORT).show();
+        });
+
+        // Set my location button
+        findViewById(R.id.btnSetProximity).setOnClickListener(v -> {
+            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    != PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "Location permission needed", Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            // Ask for radius
+            android.widget.EditText input = new android.widget.EditText(this);
+            input.setHint("Radius in meters (e.g. 100)");
+            input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            input.setText("100");
+            input.setPadding(40, 20, 40, 20);
+
+            new AlertDialog.Builder(this)
+                    .setTitle("Set Proximity Radius")
+                    .setMessage("Alert when device is within this distance (meters):")
+                    .setView(input)
+                    .setPositiveButton("Set", (d, w) -> {
+                        String radiusStr = input.getText().toString().trim();
+                        int radius = 100;
+                        try { radius = Integer.parseInt(radiusStr); } catch (Exception e) {}
+                        if (radius < 10) radius = 10;
+
+                        Map<String, Object> data = new HashMap<>();
+                        data.put("enabled", true);
+                        data.put("radius", radius);
+                        deviceRef.child("proximity_alert").setValue(data);
+                        switchProximity.setChecked(true);
+                        Toast.makeText(this, "Proximity alert set: " + radius + "m", Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+        });
+
+        // Listen for proximity status - store listener for cleanup
+        proximityListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (!snapshot.exists()) return;
+                Boolean isClose = snapshot.child("is_close").getValue(Boolean.class);
+                Long distance = snapshot.child("distance_meters").getValue(Long.class);
+                if (isClose != null && distance != null) {
+                    if (isClose) {
+                        tvProximityStatus.setText("⚠️ DEVICE IS NEARBY! (" + distance + "m away)");
+                        tvProximityStatus.setTextColor(0xFFE74C3C);
+                    } else {
+                        tvProximityStatus.setText("Device is " + distance + "m away");
+                        tvProximityStatus.setTextColor(0xFF888888);
+                    }
+                }
+            }
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        };
+        deviceRef.child("proximity_status").addValueEventListener(proximityListener);
     }
 
     private void wakeRemoteDevice() {
@@ -286,8 +380,38 @@ public class AdminActivity extends AppCompatActivity {
 
     // ==================== LISTENERS ====================
 
+    private void attachListeners() {
+        if (listenersAttached) return;
+        listenersAttached = true;
+        listenStatus();
+        listenLocation();
+        listenBattery();
+    }
+
+    private void detachListeners() {
+        if (!listenersAttached) return;
+        listenersAttached = false;
+        
+        if (statusListener != null) {
+            deviceRef.child("status").removeEventListener(statusListener);
+            statusListener = null;
+        }
+        if (locationListener != null) {
+            deviceRef.child("location").removeEventListener(locationListener);
+            locationListener = null;
+        }
+        if (batteryListener != null) {
+            deviceRef.child("battery").removeEventListener(batteryListener);
+            batteryListener = null;
+        }
+        if (proximityListener != null) {
+            deviceRef.child("proximity_status").removeEventListener(proximityListener);
+            proximityListener = null;
+        }
+    }
+
     private void listenStatus() {
-        deviceRef.child("status").addValueEventListener(new ValueEventListener() {
+        statusListener = new ValueEventListener() {
             @Override
             public void onDataChange(@NonNull DataSnapshot snap) {
                 if (!snap.exists()) { tvStatus.setText("No data"); return; }
@@ -302,11 +426,12 @@ public class AdminActivity extends AppCompatActivity {
 
             @Override
             public void onCancelled(@NonNull DatabaseError e) {}
-        });
+        };
+        deviceRef.child("status").addValueEventListener(statusListener);
     }
 
     private void listenLocation() {
-        deviceRef.child("location").addValueEventListener(new ValueEventListener() {
+        locationListener = new ValueEventListener() {
             @Override
             public void onDataChange(@NonNull DataSnapshot snap) {
                 if (!snap.exists()) return;
@@ -332,11 +457,12 @@ public class AdminActivity extends AppCompatActivity {
 
             @Override
             public void onCancelled(@NonNull DatabaseError e) {}
-        });
+        };
+        deviceRef.child("location").addValueEventListener(locationListener);
     }
 
     private void listenBattery() {
-        deviceRef.child("battery").addValueEventListener(new ValueEventListener() {
+        batteryListener = new ValueEventListener() {
             @Override
             public void onDataChange(@NonNull DataSnapshot snap) {
                 if (!snap.exists()) return;
@@ -349,7 +475,8 @@ public class AdminActivity extends AppCompatActivity {
 
             @Override
             public void onCancelled(@NonNull DatabaseError e) {}
-        });
+        };
+        deviceRef.child("battery").addValueEventListener(batteryListener);
     }
 
     // ==================== LIFECYCLE ====================
@@ -358,18 +485,46 @@ public class AdminActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         AdminSession.get().onAdminScreenResumed();
-        if (!AdminSession.get().isAuthenticated()) finish();
+        AdminSession.get().setCurrentActivity(this);
+        
+        if (!AdminSession.get().isAuthenticated()) {
+            // Show PIN overlay instead of finishing
+            AdminSession.get().requestReauth(this, 
+                () -> {
+                    // Success - continue normally
+                    AdminSession.get().clearPendingReauth();
+                    attachListeners();
+                },
+                () -> {
+                    // Cancel - go back
+                    finish();
+                }
+            );
+        } else {
+            attachListeners();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == AdminSession.REQUEST_REAUTH) {
+            AdminSession.get().handleReauthResult(resultCode);
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         AdminSession.get().onAdminScreenPaused();
+        // Detach listeners when activity is not visible to save resources
+        detachListeners();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        detachListeners();
         if (isListening) stopLiveListening();
     }
 }

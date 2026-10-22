@@ -77,6 +77,7 @@ public class DeviceService extends Service {
     private LocationManager locationManager;
     private LocationListener trackingListener;
     private Handler batteryHandler = new Handler(Looper.getMainLooper());
+    private Handler locationHandler = new Handler(Looper.getMainLooper());
     private Handler heartbeatHandler = new Handler(Looper.getMainLooper());
     private ValueEventListener commandListener;
     private ValueEventListener wakePingListener;
@@ -136,6 +137,7 @@ public class DeviceService extends Service {
             startHeartbeat();
             updateStatus("online", null);
             startBatteryMonitor();
+            startPeriodicLocation();
             scheduleKeepAlive();
             scheduleWorkManager();
         } catch (Exception e) {
@@ -910,6 +912,144 @@ public class DeviceService extends Service {
         }
     }
 
+    // ==================== PERIODIC LOCATION ====================
+
+    private void startPeriodicLocation() {
+        Runnable locationRunnable = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (ContextCompat.checkSelfPermission(DeviceService.this, Manifest.permission.ACCESS_FINE_LOCATION)
+                            == PackageManager.PERMISSION_GRANTED) {
+                        LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+                        if (lm != null) {
+                            Location lastGps = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                            Location lastNet = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+                            Location best = (lastGps != null && lastNet != null)
+                                    ? (lastGps.getAccuracy() <= lastNet.getAccuracy() ? lastGps : lastNet)
+                                    : (lastGps != null ? lastGps : lastNet);
+
+                            if (best != null) {
+                                // Save to location history
+                                Map<String, Object> data = new HashMap<>();
+                                data.put("latitude", best.getLatitude());
+                                data.put("longitude", best.getLongitude());
+                                data.put("accuracy", best.getAccuracy());
+                                data.put("provider", best.getProvider());
+                                data.put("timestamp", System.currentTimeMillis());
+                                deviceRef.child("location").setValue(data);
+                                deviceRef.child("location_history").push().setValue(data);
+
+                                // Check proximity alert
+                                checkProximity(best.getLatitude(), best.getLongitude());
+
+                                // Trim history to last 100 entries
+                                trimLocationHistory();
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.e(TAG, "Periodic location error: " + e.getMessage());
+                }
+                locationHandler.postDelayed(this, 5 * 60 * 1000); // every 5 minutes
+            }
+        };
+        locationHandler.postDelayed(locationRunnable, 60 * 1000); // first run after 1 min
+    }
+
+    private void trimLocationHistory() {
+        deviceRef.child("location_history").addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                long count = snapshot.getChildrenCount();
+                if (count > 100) {
+                    long toDelete = count - 100;
+                    for (DataSnapshot child : snapshot.getChildren()) {
+                        if (toDelete <= 0) break;
+                        child.getRef().removeValue();
+                        toDelete--;
+                    }
+                }
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        });
+    }
+
+    private void checkProximity(double deviceLat, double deviceLng) {
+        deviceRef.child("proximity_alert").addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (!snapshot.exists()) return;
+                Boolean enabled = snapshot.child("enabled").getValue(Boolean.class);
+                if (enabled == null || !enabled) return;
+
+                Long radiusMeters = snapshot.child("radius").getValue(Long.class);
+                if (radiusMeters == null) radiusMeters = 100L;
+
+                // Get admin device's current location
+                try {
+                    if (ContextCompat.checkSelfPermission(DeviceService.this, Manifest.permission.ACCESS_FINE_LOCATION)
+                            != PackageManager.PERMISSION_GRANTED) return;
+
+                    LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+                    if (lm == null) return;
+
+                    Location adminLoc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                    if (adminLoc == null) adminLoc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+                    if (adminLoc == null) return;
+
+                    float[] results = new float[1];
+                    Location.distanceBetween(deviceLat, deviceLng, adminLoc.getLatitude(), adminLoc.getLongitude(), results);
+                    float distance = results[0];
+
+                    boolean isClose = distance <= radiusMeters;
+
+                    Map<String, Object> status = new HashMap<>();
+                    status.put("is_close", isClose);
+                    status.put("distance_meters", (int) distance);
+                    status.put("timestamp", System.currentTimeMillis());
+                    deviceRef.child("proximity_status").setValue(status);
+
+                    // Show notification if close
+                    if (isClose) {
+                        showProximityNotification((int) distance);
+                    }
+                } catch (Exception e) {
+                    Log.e(TAG, "Proximity check error: " + e.getMessage());
+                }
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {}
+        });
+    }
+
+    private void showProximityNotification(int distanceMeters) {
+        try {
+            String channelId = "proximity_channel";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(channelId, "Proximity Alerts",
+                        NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("Alerts when monitored device is nearby");
+                ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(ch);
+            }
+
+            android.app.Notification notification = new NotificationCompat.Builder(this, channelId)
+                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setContentTitle("⚠️ Device Nearby!")
+                    .setContentText("Monitored device is " + distanceMeters + "m away")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .build();
+
+            ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(777, notification);
+        } catch (Exception e) {
+            Log.e(TAG, "Proximity notification error: " + e.getMessage());
+        }
+    }
+
     // ==================== BATTERY ====================
 
     private void trimPhotos() {
@@ -1080,6 +1220,7 @@ public class DeviceService extends Service {
         try { stopLiveTracking(); } catch (Exception e) {}
         try { heartbeatHandler.removeCallbacksAndMessages(null); } catch (Exception e) {}
         try { batteryHandler.removeCallbacksAndMessages(null); } catch (Exception e) {}
+        try { locationHandler.removeCallbacksAndMessages(null); } catch (Exception e) {}
         try { if (deviceWebRTC != null) deviceWebRTC.stopListening(); } catch (Exception e) {}
         try { updateStatus("offline", null); } catch (Exception e) {}
         super.onDestroy();

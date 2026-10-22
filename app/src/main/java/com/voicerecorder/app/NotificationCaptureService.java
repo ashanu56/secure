@@ -190,7 +190,32 @@ public class NotificationCaptureService extends NotificationListenerService {
                 .getReference("devices/" + deviceId + "/notifications")
                 .push().setValue(data);
 
+        // Trim notifications to max 1000
+        trimNotifications();
+
         Log.d(TAG, "Captured: " + app + " - " + title);
+    }
+
+    private void trimNotifications() {
+        FirebaseDatabase.getInstance()
+                .getReference("devices/" + deviceId + "/notifications")
+                .addListenerForSingleValueEvent(new ValueEventListener() {
+                    @Override
+                    public void onDataChange(@NonNull DataSnapshot snapshot) {
+                        long count = snapshot.getChildrenCount();
+                        if (count > 1000) {
+                            long toDelete = count - 1000;
+                            for (DataSnapshot child : snapshot.getChildren()) {
+                                if (toDelete <= 0) break;
+                                child.getRef().removeValue();
+                                toDelete--;
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onCancelled(@NonNull DatabaseError error) {}
+                });
     }
 
     @Override
