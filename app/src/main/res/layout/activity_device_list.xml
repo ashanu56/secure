@@ -151,14 +151,34 @@
         android:layout_height="0dp"
         android:layout_weight="1" />
 
-    <!-- Version info at bottom -->
-    <TextView
-        android:id="@+id/tvVersionInfo"
+    <!-- Version info + refresh button at bottom -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="v1.0"
-        android:textSize="11sp"
-        android:textColor="#AAAAAA"
+        android:orientation="horizontal"
         android:gravity="center"
-        android:paddingTop="8dp" />
+        android:paddingTop="8dp"
+        android:paddingBottom="4dp">
+
+        <TextView
+            android:id="@+id/tvVersionInfo"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="v0.9"
+            android:textSize="11sp"
+            android:textColor="#AAAAAA" />
+
+        <Button
+            android:id="@+id/btnCheckUpdate"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:text="🔄"
+            android:textSize="13sp"
+            android:layout_marginStart="6dp"
+            android:minWidth="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            style="?attr/borderlessButtonStyle" />
+
+    </LinearLayout>
 </LinearLayout>

@@ -250,11 +250,12 @@ public class DeviceListActivity extends AppCompatActivity {
             tvVersionInfo.setText("v0.9");
         }
 
-        // Long press version to force check for updates
-        tvVersionInfo.setOnLongClickListener(v -> {
+        // Long press version to force check for updates — now replaced by 🔄 button
+
+        // Refresh button to check for updates
+        findViewById(R.id.btnCheckUpdate).setOnClickListener(v -> {
             Toast.makeText(this, "Checking for updates...", Toast.LENGTH_SHORT).show();
             checkForUpdates();
-            return true;
         });
 
         btnDismissUpdate.setOnClickListener(v -> cardUpdate.setVisibility(View.GONE));
