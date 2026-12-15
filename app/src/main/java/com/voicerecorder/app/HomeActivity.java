@@ -13,10 +13,8 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.ProgressBar;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -74,106 +72,7 @@ public class HomeActivity extends AppCompatActivity {
                     startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         }
 
-        setupVersionAndUpdateCheck();
         requestAllPermissions();
-    }
-
-    // ==================== UPDATE CHECK ====================
-
-    private void setupVersionAndUpdateCheck() {
-        TextView tvVersion = findViewById(R.id.tvVersion);
-        // Show current version
-        try {
-            String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            tvVersion.setText("v" + ver + "  (long press to check updates)");
-        } catch (Exception e) {
-            tvVersion.setText("v0.9  (long press to check updates)");
-        }
-
-        tvVersion.setOnLongClickListener(v -> {
-            checkForUpdate(tvVersion);
-            return true;
-        });
-    }
-
-    private void checkForUpdate(TextView tvVersion) {
-        tvVersion.setText("Checking for updates…");
-        AppUpdater updater = new AppUpdater(this);
-
-        updater.checkForUpdate(new AppUpdater.UpdateCheckListener() {
-            @Override
-            public void onUpdateAvailable(String remoteHash, String localHash) {
-                tvVersion.setText("🔄 Update available!");
-                new AlertDialog.Builder(HomeActivity.this)
-                        .setTitle("Update Available")
-                        .setMessage("A newer version of this app is available.\n\nDo you want to download and install it now?")
-                        .setPositiveButton("Download", (d, w) -> startDownload(updater, tvVersion))
-                        .setNegativeButton("Later", (d, w) -> {
-                            try {
-                                String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                                tvVersion.setText("v" + ver + "  (long press to check updates)");
-                            } catch (Exception ignored) {}
-                        })
-                        .show();
-            }
-
-            @Override
-            public void onNoUpdateAvailable() {
-                try {
-                    String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                    tvVersion.setText("v" + ver + " ✓ Up to date");
-                } catch (Exception e) {
-                    tvVersion.setText("✓ Up to date");
-                }
-                Toast.makeText(HomeActivity.this, "App is up to date", Toast.LENGTH_SHORT).show();
-            }
-
-            @Override
-            public void onError(String message) {
-                try {
-                    String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                    tvVersion.setText("v" + ver + "  (long press to check updates)");
-                } catch (Exception ignored) {}
-                Toast.makeText(HomeActivity.this, "Update check failed: " + message, Toast.LENGTH_SHORT).show();
-            }
-        });
-    }
-
-    private void startDownload(AppUpdater updater, TextView tvVersion) {
-        // Check install permission first
-        if (!updater.canInstallPackages()) {
-            updater.requestInstallPermission();
-            Toast.makeText(this, "Please allow installing apps, then try again", Toast.LENGTH_LONG).show();
-            return;
-        }
-
-        tvVersion.setText("Downloading… 0%");
-
-        updater.downloadAndInstall(new AppUpdater.DownloadListener() {
-            @Override
-            public void onDownloadStarted() {
-                tvVersion.setText("Downloading… 0%");
-            }
-
-            @Override
-            public void onDownloadProgress(int percent) {
-                tvVersion.setText("Downloading… " + percent + "%");
-            }
-
-            @Override
-            public void onDownloadComplete(java.io.File apkFile) {
-                tvVersion.setText("✅ Download complete — installing…");
-            }
-
-            @Override
-            public void onDownloadFailed(String error) {
-                try {
-                    String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                    tvVersion.setText("v" + ver + "  (long press to check updates)");
-                } catch (Exception ignored) {}
-                Toast.makeText(HomeActivity.this, "Download failed: " + error, Toast.LENGTH_LONG).show();
-            }
-        });
     }
 
     // ==================== SCAN ====================
