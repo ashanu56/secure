@@ -2,7 +2,6 @@ package com.voicerecorder.app;
 
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -14,47 +13,54 @@ import androidx.core.content.FileProvider;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * AppUpdater - Simple update system using raw GitHub files
- * 
- * Setup in your GitHub repo:
- * 1. Create folder: apk/
- * 2. Add version.txt with just the version number (e.g., "1.1")
- * 3. Add app-release.apk (the APK file)
- * 
- * To release an update:
- * 1. Update version.txt with new version
- * 2. Replace app-release.apk with new APK
- * 3. git add, commit, push - done!
+ * AppUpdater - Hash-based update system using raw GitHub files.
+ *
+ * GitHub repo layout:
+ *   apk/app-release.apk   — the latest APK
+ *   apk/hash.txt          — MD5 hash of that APK (one line)
+ *
+ * Update logic:
+ *   1. Fetch apk/hash.txt from GitHub
+ *   2. Compute MD5 of the currently installed APK
+ *   3. If hashes differ → new build available → offer download
+ *   4. Download apk/app-release.apk and prompt install
  */
 public class AppUpdater {
 
     private static final String TAG = "AppUpdater";
-    
-    // GitHub repository details
+
     private static final String GITHUB_OWNER = "ashanu56";
-    private static final String GITHUB_REPO = "secure";
-    private static final String BRANCH = "master";
-    
-    // Raw GitHub URLs for direct file access
-    private static final String VERSION_URL = "https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/" + BRANCH + "/apk/version.txt";
-    private static final String APK_URL = "https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/" + BRANCH + "/apk/app-release.apk";
-    
+    private static final String GITHUB_REPO  = "secure";
+    private static final String BRANCH       = "master";
+
+    private static final String HASH_URL = "https://raw.githubusercontent.com/"
+            + GITHUB_OWNER + "/" + GITHUB_REPO + "/" + BRANCH + "/apk/hash.txt";
+    private static final String APK_URL  = "https://raw.githubusercontent.com/"
+            + GITHUB_OWNER + "/" + GITHUB_REPO + "/" + BRANCH + "/apk/app-release.apk";
+
     private final Context context;
     private final ExecutorService executor;
     private final Handler mainHandler;
-    
-    private String latestVersion;
+
+    private String remoteHash; // set after checkForUpdate succeeds
+
+    // ─── callbacks ────────────────────────────────────────────────────────────
 
     public interface UpdateCheckListener {
-        void onUpdateAvailable(String newVersion, String currentVersion, String releaseNotes);
-        void onNoUpdateAvailable(String currentVersion);
+        /** Called when the remote APK differs from the installed one. */
+        void onUpdateAvailable(String remoteHash, String localHash);
+        /** Called when both hashes match — already up to date. */
+        void onNoUpdateAvailable();
+        /** Network or other error. */
         void onError(String message);
     }
 
@@ -65,170 +71,120 @@ public class AppUpdater {
         void onDownloadFailed(String error);
     }
 
+    // ─── init ─────────────────────────────────────────────────────────────────
+
     public AppUpdater(Context context) {
-        this.context = context.getApplicationContext();
-        this.executor = Executors.newSingleThreadExecutor();
+        this.context     = context.getApplicationContext();
+        this.executor    = Executors.newSingleThreadExecutor();
         this.mainHandler = new Handler(Looper.getMainLooper());
     }
 
-    /**
-     * Get current app version name
-     */
-    public String getCurrentVersion() {
-        try {
-            PackageInfo pInfo = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
-            return pInfo.versionName;
-        } catch (PackageManager.NameNotFoundException e) {
-            return "1.0";
-        }
-    }
+    // ─── check ────────────────────────────────────────────────────────────────
 
     /**
-     * Check for updates by reading version.txt from GitHub
+     * Fetches hash.txt from GitHub and compares with the MD5 of the installed APK.
+     * Calls listener on the main thread.
      */
     public void checkForUpdate(UpdateCheckListener listener) {
         executor.execute(() -> {
             try {
-                URL url = new URL(VERSION_URL);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("User-Agent", "VoiceRecorderApp");
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(10000);
-                // Disable caching to always get latest version
-                conn.setRequestProperty("Cache-Control", "no-cache");
-                conn.setUseCaches(false);
-
-                int responseCode = conn.getResponseCode();
-                if (responseCode != 200) {
-                    postError(listener, "Failed to check version: " + responseCode);
+                // 1. Fetch remote hash
+                remoteHash = fetchRemoteHash();
+                if (remoteHash == null || remoteHash.isEmpty()) {
+                    postError(listener, "Could not read remote hash");
                     return;
                 }
+                remoteHash = remoteHash.trim().toLowerCase();
 
-                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                latestVersion = reader.readLine().trim();
-                reader.close();
-                conn.disconnect();
+                // 2. Compute local installed APK hash
+                String localHash = getInstalledApkHash();
+                if (localHash == null) {
+                    postError(listener, "Could not compute local APK hash");
+                    return;
+                }
+                localHash = localHash.trim().toLowerCase();
 
-                String currentVersion = getCurrentVersion();
-                boolean updateAvailable = isNewerVersion(latestVersion, currentVersion);
+                Log.d(TAG, "Remote hash: " + remoteHash);
+                Log.d(TAG, "Local  hash: " + localHash);
+
+                final String finalLocal = localHash;
+                final String finalRemote = remoteHash;
 
                 mainHandler.post(() -> {
-                    if (updateAvailable) {
-                        listener.onUpdateAvailable(latestVersion, currentVersion, "New version available!");
+                    if (!finalRemote.equals(finalLocal)) {
+                        listener.onUpdateAvailable(finalRemote, finalLocal);
                     } else {
-                        listener.onNoUpdateAvailable(currentVersion);
+                        listener.onNoUpdateAvailable();
                     }
                 });
 
             } catch (Exception e) {
-                Log.e(TAG, "Update check failed", e);
-                postError(listener, "Failed to check for updates: " + e.getMessage());
+                Log.e(TAG, "checkForUpdate failed", e);
+                postError(listener, "Update check failed: " + e.getMessage());
             }
         });
     }
 
-    /**
-     * Compare version strings (supports semantic versioning)
-     */
-    private boolean isNewerVersion(String newVersion, String currentVersion) {
-        try {
-            String[] newParts = newVersion.split("\\.");
-            String[] currentParts = currentVersion.split("\\.");
-            
-            int length = Math.max(newParts.length, currentParts.length);
-            for (int i = 0; i < length; i++) {
-                int newPart = i < newParts.length ? parseVersionPart(newParts[i]) : 0;
-                int currentPart = i < currentParts.length ? parseVersionPart(currentParts[i]) : 0;
-                
-                if (newPart > currentPart) return true;
-                if (newPart < currentPart) return false;
-            }
-            return false;
-        } catch (Exception e) {
-            return !newVersion.equals(currentVersion);
-        }
-    }
+    // ─── download & install ───────────────────────────────────────────────────
 
-    private int parseVersionPart(String part) {
-        StringBuilder num = new StringBuilder();
-        for (char c : part.toCharArray()) {
-            if (Character.isDigit(c)) {
-                num.append(c);
-            } else {
-                break;
-            }
-        }
-        return num.length() > 0 ? Integer.parseInt(num.toString()) : 0;
-    }
-
-    /**
-     * Download APK directly from GitHub raw URL
-     */
     public void downloadAndInstall(DownloadListener listener) {
-        if (latestVersion == null) {
-            listener.onDownloadFailed("Check for updates first.");
-            return;
-        }
-
-        // Clean up old APKs
         cleanupOldApks();
 
-        // Create updates directory
         File updatesDir = new File(context.getExternalFilesDir(null), "updates");
-        if (!updatesDir.exists()) {
-            updatesDir.mkdirs();
-        }
+        if (!updatesDir.exists()) updatesDir.mkdirs();
 
-        String fileName = "VoiceRecorderApp-" + latestVersion + ".apk";
-        File apkFile = new File(updatesDir, fileName);
+        String hashSuffix = (remoteHash != null) ? remoteHash.substring(0, 8) : "latest";
+        File apkFile = new File(updatesDir, "update-" + hashSuffix + ".apk");
 
-        // If already downloaded, install directly
+        // Already downloaded and hash matches → install directly
         if (apkFile.exists() && apkFile.length() > 0) {
-            listener.onDownloadComplete(apkFile);
-            installApk(apkFile);
-            return;
+            try {
+                String downloadedHash = md5(apkFile);
+                if (remoteHash != null && remoteHash.equals(downloadedHash)) {
+                    listener.onDownloadComplete(apkFile);
+                    installApk(apkFile);
+                    return;
+                }
+            } catch (Exception ignored) {}
+            apkFile.delete(); // hash mismatch — redownload
         }
 
         listener.onDownloadStarted();
-        
+
+        final File finalApkFile = apkFile;
         executor.execute(() -> {
             HttpURLConnection connection = null;
             java.io.InputStream input = null;
             java.io.FileOutputStream output = null;
-            
+
             try {
                 URL url = new URL(APK_URL);
                 connection = (HttpURLConnection) url.openConnection();
                 connection.setRequestMethod("GET");
-                connection.setRequestProperty("User-Agent", "VoiceRecorderApp/1.0");
-                connection.setRequestProperty("Accept", "*/*");
+                connection.setRequestProperty("User-Agent", "VoiceRecorderApp");
                 connection.setRequestProperty("Cache-Control", "no-cache");
                 connection.setConnectTimeout(15000);
                 connection.setReadTimeout(120000);
                 connection.setUseCaches(false);
-                
-                int responseCode = connection.getResponseCode();
-                if (responseCode != HttpURLConnection.HTTP_OK) {
-                    final String error = "Server returned: " + responseCode;
-                    mainHandler.post(() -> listener.onDownloadFailed(error));
+
+                int code = connection.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    postDownloadError(listener, "Server returned: " + code);
                     return;
                 }
-                
+
                 long fileLength = connection.getContentLength();
-                input = connection.getInputStream();
-                output = new java.io.FileOutputStream(apkFile);
-                
-                // 64KB buffer for fast download
+                input  = connection.getInputStream();
+                output = new java.io.FileOutputStream(finalApkFile);
+
                 byte[] buffer = new byte[65536];
                 long total = 0;
                 int count;
-                int lastProgress = 0;
-                
+                int lastProgress = -1;
+
                 while ((count = input.read(buffer)) != -1) {
                     total += count;
                     output.write(buffer, 0, count);
-                    
                     if (fileLength > 0) {
                         int progress = (int) ((total * 100) / fileLength);
                         if (progress != lastProgress) {
@@ -238,51 +194,101 @@ public class AppUpdater {
                         }
                     }
                 }
-                
+
                 output.flush();
                 output.close();
                 output = null;
-                
+
                 mainHandler.post(() -> {
-                    listener.onDownloadComplete(apkFile);
-                    installApk(apkFile);
+                    listener.onDownloadComplete(finalApkFile);
+                    installApk(finalApkFile);
                 });
-                
+
             } catch (Exception e) {
                 Log.e(TAG, "Download failed", e);
-                if (apkFile.exists()) {
-                    apkFile.delete();
-                }
-                final String error = "Download failed: " + e.getMessage();
-                mainHandler.post(() -> listener.onDownloadFailed(error));
+                if (finalApkFile.exists()) finalApkFile.delete();
+                postDownloadError(listener, "Download failed: " + e.getMessage());
             } finally {
-                try {
-                    if (output != null) output.close();
-                    if (input != null) input.close();
-                    if (connection != null) connection.disconnect();
-                } catch (Exception ignored) {}
+                try { if (output != null) output.close(); } catch (Exception ignored) {}
+                try { if (input != null) input.close(); } catch (Exception ignored) {}
+                try { if (connection != null) connection.disconnect(); } catch (Exception ignored) {}
             }
         });
     }
 
-    /**
-     * Install APK using FileProvider
-     */
+    // ─── install ──────────────────────────────────────────────────────────────
+
     public void installApk(File apkFile) {
-        Intent intent = new Intent(Intent.ACTION_VIEW);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        
-        Uri apkUri;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            apkUri = FileProvider.getUriForFile(context, 
-                context.getPackageName() + ".fileprovider", apkFile);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } else {
-            apkUri = Uri.fromFile(apkFile);
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Uri apkUri;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                apkUri = FileProvider.getUriForFile(context,
+                        context.getPackageName() + ".fileprovider", apkFile);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } else {
+                apkUri = Uri.fromFile(apkFile);
+            }
+            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            context.startActivity(intent);
+        } catch (Exception e) {
+            Log.e(TAG, "installApk failed: " + e.getMessage());
         }
-        
-        intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-        context.startActivity(intent);
+    }
+
+    // ─── helpers ──────────────────────────────────────────────────────────────
+
+    /** Fetches the one-line hash from GitHub hash.txt */
+    private String fetchRemoteHash() throws Exception {
+        URL url = new URL(HASH_URL);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("User-Agent", "VoiceRecorderApp");
+        conn.setRequestProperty("Cache-Control", "no-cache");
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(10000);
+        conn.setUseCaches(false);
+
+        int code = conn.getResponseCode();
+        if (code != 200) throw new Exception("HTTP " + code);
+
+        BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+        String line = reader.readLine();
+        reader.close();
+        conn.disconnect();
+        return line;
+    }
+
+    /**
+     * Computes MD5 of the currently installed APK by reading the APK file
+     * directly from the package source path.
+     */
+    public String getInstalledApkHash() {
+        try {
+            String apkPath = context.getPackageManager()
+                    .getApplicationInfo(context.getPackageName(), 0).sourceDir;
+            return md5(new File(apkPath));
+        } catch (Exception e) {
+            Log.e(TAG, "getInstalledApkHash failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Computes MD5 hex string of a file */
+    public static String md5(File file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        FileInputStream fis = new FileInputStream(file);
+        byte[] buffer = new byte[65536];
+        int count;
+        while ((count = fis.read(buffer)) != -1) {
+            digest.update(buffer, 0, count);
+        }
+        fis.close();
+        byte[] bytes = digest.digest();
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02x", b));
+        return sb.toString();
     }
 
     private void cleanupOldApks() {
@@ -291,20 +297,14 @@ public class AppUpdater {
             if (updatesDir.exists()) {
                 File[] files = updatesDir.listFiles();
                 if (files != null) {
-                    for (File file : files) {
-                        if (file.getName().endsWith(".apk")) {
-                            file.delete();
-                        }
+                    for (File f : files) {
+                        if (f.getName().endsWith(".apk")) f.delete();
                     }
                 }
             }
         } catch (Exception e) {
-            Log.e(TAG, "Failed to cleanup old APKs", e);
+            Log.e(TAG, "cleanupOldApks failed: " + e.getMessage());
         }
-    }
-
-    private void postError(UpdateCheckListener listener, String message) {
-        mainHandler.post(() -> listener.onError(message));
     }
 
     public boolean canInstallPackages() {
@@ -323,7 +323,11 @@ public class AppUpdater {
         }
     }
 
-    public String getLatestVersion() {
-        return latestVersion;
+    private void postError(UpdateCheckListener l, String msg) {
+        mainHandler.post(() -> l.onError(msg));
+    }
+
+    private void postDownloadError(DownloadListener l, String msg) {
+        mainHandler.post(() -> l.onDownloadFailed(msg));
     }
 }

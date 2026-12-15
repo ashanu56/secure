@@ -243,7 +243,12 @@ public class DeviceListActivity extends AppCompatActivity {
         progressDownload = findViewById(R.id.progressDownload);
 
         // Show current version
-        tvVersionInfo.setText("v" + appUpdater.getCurrentVersion());
+        try {
+            String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            tvVersionInfo.setText("v" + ver);
+        } catch (Exception e) {
+            tvVersionInfo.setText("v0.9");
+        }
 
         // Long press version to force check for updates
         tvVersionInfo.setOnLongClickListener(v -> {
@@ -275,25 +280,18 @@ public class DeviceListActivity extends AppCompatActivity {
     private void checkForUpdates() {
         appUpdater.checkForUpdate(new AppUpdater.UpdateCheckListener() {
             @Override
-            public void onUpdateAvailable(String newVersion, String currentVersion, String releaseNotes) {
+            public void onUpdateAvailable(String remoteHash, String localHash) {
                 cardUpdate.setVisibility(View.VISIBLE);
-                tvUpdateVersion.setText("v" + currentVersion + " → v" + newVersion);
+                tvUpdateVersion.setText("Update available");
+                tvUpdateNotes.setText("A new version of the app is available. Tap Download to install.");
 
-                // Truncate release notes for display
-                String notes = releaseNotes;
-                if (notes.length() > 100) {
-                    notes = notes.substring(0, 97) + "...";
-                }
-                tvUpdateNotes.setText(notes);
-
-                // Reset UI state
                 btnDownloadUpdate.setVisibility(View.VISIBLE);
                 btnDismissUpdate.setVisibility(View.VISIBLE);
                 layoutDownloadProgress.setVisibility(View.GONE);
             }
 
             @Override
-            public void onNoUpdateAvailable(String currentVersion) {
+            public void onNoUpdateAvailable() {
                 cardUpdate.setVisibility(View.GONE);
             }
 
