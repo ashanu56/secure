@@ -15,7 +15,6 @@ public class WebRTCHelper {
     public static final List<PeerConnection.IceServer> ICE_SERVERS = new ArrayList<PeerConnection.IceServer>() {{
         add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
         add(PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer());
-        add(PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer());
     }};
 
     private static PeerConnectionFactory factory;
@@ -48,6 +47,32 @@ public class WebRTCHelper {
             Log.e(TAG, "WebRTC initialization failed: " + e.getMessage());
             throw e;
         }
+    }
+
+    /**
+     * Dispose the factory and EGL context, resetting the initialized flag.
+     * Must be called from DeviceService.onDestroy() so the native audio device
+     * module and network threads don't survive service restarts.
+     */
+    public static synchronized void dispose() {
+        try {
+            if (factory != null) {
+                factory.dispose();
+                factory = null;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "factory dispose failed: " + e.getMessage());
+        }
+        try {
+            if (eglBase != null) {
+                eglBase.release();
+                eglBase = null;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "eglBase release failed: " + e.getMessage());
+        }
+        initialized = false;
+        Log.d(TAG, "WebRTC disposed");
     }
 
     public static PeerConnectionFactory getFactory() {

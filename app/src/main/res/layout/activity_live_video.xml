@@ -26,6 +26,12 @@
             android:layout_height="match_parent"
             android:visibility="gone" />
 
+        <TextureView
+            android:id="@+id/localPreview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/tvNoVideo"
             android:layout_width="wrap_content"

@@ -221,12 +221,69 @@ public class AdminActivity extends AppCompatActivity {
             startActivity(intent);
         });
 
+        setupSmsWakeKeyword();
         setupProximityAlert();
 
         // Wake remote device on admin panel open
         wakeRemoteDevice();
         
         // Note: listeners are attached in onResume() for proper lifecycle management
+    }
+
+    // ==================== SMS WAKE KEYWORD ====================
+
+    private static final String DEFAULT_SMS_KEYWORD = "#WAKE#";
+
+    private void setupSmsWakeKeyword() {
+        TextView tvKeyword = findViewById(R.id.tvSmsKeyword);
+
+        // Load current keyword from Firebase and display it
+        deviceRef.child("sms_wake_keyword").addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                String keyword = snapshot.getValue(String.class);
+                if (keyword == null || keyword.trim().isEmpty()) {
+                    keyword = DEFAULT_SMS_KEYWORD;
+                }
+                tvKeyword.setText(keyword);
+            }
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {
+                tvKeyword.setText(DEFAULT_SMS_KEYWORD);
+            }
+        });
+
+        // Change button — show dialog with current keyword pre-filled
+        findViewById(R.id.btnEditSmsKeyword).setOnClickListener(v -> {
+            android.widget.EditText input = new android.widget.EditText(this);
+            input.setHint("Enter wake keyword");
+            input.setText(tvKeyword.getText().toString());
+            input.setSingleLine(true);
+            input.setPadding(40, 20, 40, 20);
+            input.selectAll();
+
+            new AlertDialog.Builder(this)
+                    .setTitle("SMS Wake Keyword")
+                    .setMessage("Device wakes when it receives an SMS containing this keyword. The SMS is silently deleted from inbox.")
+                    .setView(input)
+                    .setPositiveButton("Save", (d, w) -> {
+                        String newKeyword = input.getText().toString().trim();
+                        if (newKeyword.isEmpty()) {
+                            Toast.makeText(this, "Keyword cannot be empty", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        // Save to Firebase
+                        deviceRef.child("sms_wake_keyword").setValue(newKeyword)
+                                .addOnSuccessListener(unused -> {
+                                    tvKeyword.setText(newKeyword);
+                                    Toast.makeText(this, "Keyword saved: " + newKeyword, Toast.LENGTH_SHORT).show();
+                                })
+                                .addOnFailureListener(e ->
+                                        Toast.makeText(this, "Failed to save: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+        });
     }
 
     // ==================== PROXIMITY ALERT ====================

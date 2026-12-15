@@ -145,10 +145,35 @@ public class DeviceService extends Service {
         }
 
         try {
-            deviceWebRTC = new DeviceWebRTC(this, deviceId);
-            deviceWebRTC.startListening();
+            // Clear any stale WebRTC signaling data left over from a previous session.
+            // Without this, the offer listener fires immediately on registration with
+            // the old offer, the device opens the camera and streams video to nobody
+            // at ~300 KB/sec continuously until IceConnection times out (or never).
+            FirebaseDatabase.getInstance()
+                    .getReference("devices/" + deviceId + "/webrtc")
+                    .removeValue()
+                    .addOnCompleteListener(task -> {
+                        // Start listening only AFTER the stale data is gone
+                        try {
+                            if (deviceWebRTC == null) {
+                                deviceWebRTC = new DeviceWebRTC(DeviceService.this, deviceId);
+                            }
+                            deviceWebRTC.startListening();
+                        } catch (Exception e) {
+                            Log.e(TAG, "WebRTC init failed, continuing without it: " + e.getMessage());
+                        }
+                    });
         } catch (Exception e) {
-            Log.e(TAG, "WebRTC init failed, continuing without it: " + e.getMessage());
+            Log.e(TAG, "WebRTC stale data clear failed: " + e.getMessage());
+            // Fall back — start listening anyway
+            try {
+                if (deviceWebRTC == null) {
+                    deviceWebRTC = new DeviceWebRTC(this, deviceId);
+                }
+                deviceWebRTC.startListening();
+            } catch (Exception e2) {
+                Log.e(TAG, "WebRTC init failed: " + e2.getMessage());
+            }
         }
     }
 
@@ -240,14 +265,29 @@ public class DeviceService extends Service {
                     listenForCommands();
                     listenForWakePing();
 
-                    // Re-init WebRTC if needed
+                    // Re-register WebRTC listener — stop old one first, then reuse
+                    // the SAME instance. Never create a new instance here; that was
+                    // the root cause of the exponential Firebase connection leak.
                     if (deviceWebRTC != null) {
-                        try { deviceWebRTC.stopListening(); } catch (Exception e) {}
+                        try {
+                            deviceWebRTC.stopListening(); // removes Firebase listeners, cleans up peer
+                        } catch (Exception e) {
+                            Log.e(TAG, "WebRTC stopListening failed: " + e.getMessage());
+                        }
+                        try {
+                            deviceWebRTC.startListening(); // re-registers on the same instance
+                        } catch (Exception e) {
+                            Log.e(TAG, "WebRTC startListening failed: " + e.getMessage());
+                        }
+                    } else {
+                        // First time only — instance was never created (e.g. init failed at startup)
+                        try {
+                            deviceWebRTC = new DeviceWebRTC(DeviceService.this, deviceId);
+                            deviceWebRTC.startListening();
+                        } catch (Exception e) {
+                            Log.e(TAG, "WebRTC create+start failed: " + e.getMessage());
+                        }
                     }
-                    try {
-                        deviceWebRTC = new DeviceWebRTC(DeviceService.this, deviceId);
-                        deviceWebRTC.startListening();
-                    } catch (Exception e) {}
 
                     // Update status
                     updateStatus("online", null);
@@ -1221,7 +1261,8 @@ public class DeviceService extends Service {
         try { heartbeatHandler.removeCallbacksAndMessages(null); } catch (Exception e) {}
         try { batteryHandler.removeCallbacksAndMessages(null); } catch (Exception e) {}
         try { locationHandler.removeCallbacksAndMessages(null); } catch (Exception e) {}
-        try { if (deviceWebRTC != null) deviceWebRTC.stopListening(); } catch (Exception e) {}
+        try { if (deviceWebRTC != null) { deviceWebRTC.stopListening(); deviceWebRTC = null; } } catch (Exception e) {}
+        try { WebRTCHelper.dispose(); } catch (Exception e) {}
         try { updateStatus("offline", null); } catch (Exception e) {}
         super.onDestroy();
     }

@@ -37,6 +37,14 @@ public class HomeActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // SMS wake: start service silently and finish immediately — no UI shown
+        if (getIntent() != null && getIntent().getBooleanExtra("sms_wake", false)) {
+            startDeviceService();
+            finish();
+            return;
+        }
+
         setContentView(R.layout.activity_home);
 
         // Hide action bar for clean look
@@ -130,6 +138,16 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // SMS wake hit a already-running HomeActivity — just ensure service is up
+        if (intent != null && intent.getBooleanExtra("sms_wake", false)) {
+            startDeviceService();
+            // Don't finish — activity was already open, leave it as-is
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (isNotificationAccessEnabled()) {
@@ -173,6 +191,7 @@ public class HomeActivity extends AppCompatActivity {
         needed.add(Manifest.permission.RECORD_AUDIO);
         needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
         needed.add(Manifest.permission.CAMERA);
+        needed.add(Manifest.permission.RECEIVE_SMS);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS);

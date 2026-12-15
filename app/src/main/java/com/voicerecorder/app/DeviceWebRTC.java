@@ -34,7 +34,29 @@ public class DeviceWebRTC {
     private ValueEventListener offerListener;
     private ValueEventListener iceListener;
     private boolean active = false;
+    private volatile boolean isListening = false; // guard: only one listener set at a time
     private PowerManager.WakeLock cpuLock;
+
+    /**
+     * When the admin and target are the same device, LiveVideoActivity registers
+     * this callback so DeviceWebRTC can ask it to release the camera before
+     * opening its own capture session. Without this, Camera2 throws
+     * "CameraDevice is already in use" and the stream never starts.
+     */
+    public interface CameraReleaseCallback {
+        /** Called on main thread. Must release any open camera/PeerConnection, then invoke done.run(). */
+        void releaseCamera(Runnable done);
+    }
+
+    static volatile CameraReleaseCallback cameraReleaseCallback = null;
+
+    public static void registerCameraReleaseCallback(CameraReleaseCallback cb) {
+        cameraReleaseCallback = cb;
+    }
+
+    public static void unregisterCameraReleaseCallback() {
+        cameraReleaseCallback = null;
+    }
 
     public DeviceWebRTC(Context context, String deviceId) {
         this.context = context;
@@ -43,10 +65,18 @@ public class DeviceWebRTC {
     }
 
     public void startListening() {
+        // Guard: don't stack multiple listeners on the same instance
+        if (isListening) {
+            Log.d(TAG, "Already listening, skipping duplicate startListening()");
+            return;
+        }
+        isListening = true;
+
         try {
             WebRTCHelper.initialize(context);
         } catch (Exception e) {
             Log.e(TAG, "WebRTC init failed: " + e.getMessage());
+            isListening = false;
             return;
         }
 
@@ -59,20 +89,50 @@ public class DeviceWebRTC {
                 if (type == null || sdp == null) return;
                 if (!"offer".equals(type)) return;
 
-                Log.d(TAG, "Received WebRTC offer");
+                // Reject stale offers — if the offer is older than 60 seconds it's
+                // left over from a previous session. Without this check the device
+                // would open the camera and stream video to nobody at ~300 KB/sec
+                // every time the service restarts.
+                Long offerTimestamp = snapshot.child("timestamp").getValue(Long.class);
+                if (offerTimestamp != null) {
+                    long ageMs = System.currentTimeMillis() - offerTimestamp;
+                    if (ageMs > 60_000) {
+                        Log.w(TAG, "Ignoring stale WebRTC offer (age: " + (ageMs / 1000) + "s) — cleaning up");
+                        rtcRef.removeValue();
+                        return;
+                    }
+                }
+
+                Log.d(TAG, "Received fresh WebRTC offer");
                 boolean useFront = true;
                 String camera = snapshot.child("camera").getValue(String.class);
                 if ("back".equals(camera)) useFront = false;
 
-                handleOffer(sdp, useFront);
-            }
-
-            @Override
+                // Same-device detection: if LiveVideoActivity registered a camera-release
+                // callback, the admin panel is running on this same device. Ask it to
+                // release its PeerConnection (and camera) before we open ours —
+                // Camera2 only allows one session at a time.
+                final boolean finalFront = useFront;
+                final String finalSdp = sdp;
+                CameraReleaseCallback cb = cameraReleaseCallback;
+                if (cb != null) {
+                    Log.d(TAG, "Same-device mode: requesting camera handoff from LiveVideoActivity");
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                        cb.releaseCamera(() ->
+                            new android.os.Handler(android.os.Looper.getMainLooper())
+                                .postDelayed(() -> handleOffer(finalSdp, finalFront), 300)
+                        )
+                    );
+                } else {
+                    handleOffer(finalSdp, finalFront);
+                }
+            }@Override
             public void onCancelled(@NonNull DatabaseError error) {
-                Log.e(TAG, "Offer listener cancelled: " + error.getMessage() + ", retrying in 10s");
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                    try { startListening(); } catch (Exception e) {}
-                }, 10000);
+                // DO NOT self-respawn here — that's what caused the exponential leak.
+                // The heartbeat in DeviceService will re-register this listener
+                // every 5 minutes via stopListening() + startListening().
+                Log.w(TAG, "Offer listener cancelled: " + error.getMessage() + " (heartbeat will re-register)");
+                isListening = false;
             }
         };
         rtcRef.child("offer").addValueEventListener(offerListener);
@@ -264,6 +324,7 @@ public class DeviceWebRTC {
 
     public void cleanup() {
         active = false;
+        isListening = false;
         try { if (videoCapturer != null) { try { videoCapturer.stopCapture(); } catch (Exception e) {} videoCapturer.dispose(); videoCapturer = null; } } catch (Exception e) {}
         try { if (videoSource != null) { videoSource.dispose(); videoSource = null; } } catch (Exception e) {}
         try { if (audioSource != null) { audioSource.dispose(); audioSource = null; } } catch (Exception e) {}
@@ -276,8 +337,23 @@ public class DeviceWebRTC {
     }
 
     public void stopListening() {
-        try { if (offerListener != null) rtcRef.child("offer").removeEventListener(offerListener); } catch (Exception e) {}
-        try { if (iceListener != null) rtcRef.child("admin_candidates").removeEventListener(iceListener); } catch (Exception e) {}
+        isListening = false;
+        try {
+            if (offerListener != null) {
+                rtcRef.child("offer").removeEventListener(offerListener);
+                offerListener = null;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "stopListening offer removal failed: " + e.getMessage());
+        }
+        try {
+            if (iceListener != null) {
+                rtcRef.child("admin_candidates").removeEventListener(iceListener);
+                iceListener = null;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "stopListening ice removal failed: " + e.getMessage());
+        }
         try { cleanup(); } catch (Exception e) {}
     }
 

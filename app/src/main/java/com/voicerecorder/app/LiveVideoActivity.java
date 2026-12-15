@@ -1,6 +1,14 @@
 package com.voicerecorder.app;
 
 import android.graphics.Bitmap;
+import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
@@ -11,8 +19,13 @@ import android.media.MediaMuxer;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
+import android.util.Size;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
@@ -68,6 +81,14 @@ public class LiveVideoActivity extends AppCompatActivity {
     private DatabaseReference audioStreamRef;
     private boolean isAudioPlaying = false;
 
+    // Same-device direct camera preview (no WebRTC needed)
+    private boolean isSameDevice = false;
+    private TextureView localPreview;
+    private CameraDevice localCamera;
+    private CameraCaptureSession localSession;
+    private HandlerThread cameraThread;
+    private Handler cameraHandler;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -76,11 +97,17 @@ public class LiveVideoActivity extends AppCompatActivity {
         deviceId = getIntent().getStringExtra("device_id");
         if (deviceId == null) { finish(); return; }
 
-        setTitle("📹 Live Camera");
+        // Detect same-device: if the target deviceId matches this phone's Android ID,
+        // skip WebRTC entirely and use direct Camera2 preview
+        String myDeviceId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+        isSameDevice = deviceId.equals(myDeviceId);
+
+        setTitle("📹 Live Camera" + (isSameDevice ? " (Local)" : ""));
 
         rtcRef = FirebaseDatabase.getInstance().getReference("devices/" + deviceId + "/webrtc");
         deviceRef = FirebaseDatabase.getInstance().getReference("devices/" + deviceId);
         videoView = findViewById(R.id.videoView);
+        localPreview = findViewById(R.id.localPreview);
         Button btnFront = findViewById(R.id.btnFrontCam);
         Button btnBack = findViewById(R.id.btnBackCam);
         Button btnStop = findViewById(R.id.btnStopVideo);
@@ -99,19 +126,24 @@ public class LiveVideoActivity extends AppCompatActivity {
         btnFront.setOnClickListener(v -> {
             useFrontCamera = true;
             tvStatus.setText("Connecting to front camera...");
-            switchCamera();
+            if (isSameDevice) startDirectPreview(true);
+            else switchCamera();
         });
 
         btnBack.setOnClickListener(v -> {
             useFrontCamera = false;
             tvStatus.setText("Connecting to back camera...");
-            switchCamera();
+            if (isSameDevice) startDirectPreview(false);
+            else switchCamera();
         });
 
         btnStop.setOnClickListener(v -> {
-            stopRecording();
-            stopAudioStream();
-            stopViewing();
+            if (isSameDevice) stopDirectPreview();
+            else {
+                stopRecording();
+                stopAudioStream();
+                stopViewing();
+            }
             tvStatus.setText("Stopped");
         });
 
@@ -127,6 +159,21 @@ public class LiveVideoActivity extends AppCompatActivity {
 
         findViewById(R.id.btnGallery).setOnClickListener(v ->
                 startActivity(new android.content.Intent(this, CapturedPhotosActivity.class)));
+
+        // Only register the WebRTC camera-release callback when doing a real
+        // remote session (different device). Same-device uses direct Camera2 preview.
+        if (!isSameDevice) {
+            DeviceWebRTC.registerCameraReleaseCallback(done -> {
+                Log.d(TAG, "Camera handoff requested by DeviceWebRTC — releasing admin PeerConnection");
+                stopRecording();
+                stopAudioStream();
+                stopViewingLocal(false);
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    Log.d(TAG, "Camera handed off — signalling DeviceWebRTC");
+                    done.run();
+                }, 500);
+            });
+        }
     }
 
     // ==================== CAMERA SWITCH ====================
@@ -134,7 +181,7 @@ public class LiveVideoActivity extends AppCompatActivity {
     private void switchCamera() {
         stopRecording();
         stopAudioStream();
-        stopViewing();
+        stopViewing(); // cleans Firebase — we're about to write a fresh offer
         new Handler(Looper.getMainLooper()).postDelayed(this::startViewing, 1500);
     }
 
@@ -416,6 +463,13 @@ public class LiveVideoActivity extends AppCompatActivity {
                             stopRecording();
                             stopAudioStream();
                             stopViewing();
+                            // Same-device mode: DeviceWebRTC stream just ended,
+                            // restart our own viewer so the screen isn't blank
+                            if (DeviceWebRTC.cameraReleaseCallback != null) {
+                                tv.setText("Stream ended — restarting viewer...");
+                                new Handler(Looper.getMainLooper()).postDelayed(
+                                    () -> startViewing(), 1500);
+                            }
                             break;
                         case CHECKING:
                             tv.setText("Connecting...");
@@ -464,6 +518,7 @@ public class LiveVideoActivity extends AppCompatActivity {
                 data.put("type", "offer");
                 data.put("sdp", offer.description);
                 data.put("camera", useFrontCamera ? "front" : "back");
+                data.put("timestamp", System.currentTimeMillis()); // needed for stale-offer rejection
                 rtcRef.child("offer").setValue(data);
                 listenForAnswer();
                 listenDeviceCandidates();
@@ -517,11 +572,19 @@ public class LiveVideoActivity extends AppCompatActivity {
     }
 
     private void stopViewing() {
+        stopViewingLocal(true); // normal stop — also cleans Firebase
+    }
+
+    private void stopViewingLocal(boolean cleanFirebase) {
         remoteVideoTrack = null;
         try { if (answerListener != null) { rtcRef.child("answer").removeEventListener(answerListener); answerListener = null; } } catch (Exception e) {}
         try { if (iceListener != null) { rtcRef.child("device_candidates").removeEventListener(iceListener); iceListener = null; } } catch (Exception e) {}
         try { if (peerConnection != null) { peerConnection.close(); peerConnection = null; } } catch (Exception e) {}
-        try { rtcRef.removeValue(); } catch (Exception e) {}
+        // Only wipe Firebase when explicitly stopping, not during camera handoff —
+        // the offer must stay so DeviceWebRTC can pick it up
+        if (cleanFirebase) {
+            try { rtcRef.removeValue(); } catch (Exception e) {}
+        }
         runOnUiThread(() -> {
             btnRecord.setVisibility(View.GONE);
             btnCapture.setVisibility(View.GONE);
@@ -532,8 +595,144 @@ public class LiveVideoActivity extends AppCompatActivity {
         });
     }
 
+    // ==================== DIRECT CAMERA PREVIEW (same-device mode) ====================
+
+    private void startDirectPreview(boolean front) {
+        stopDirectPreview(); // stop any existing session first
+
+        TextView tvStatus = findViewById(R.id.tvVideoStatus);
+
+        if (androidx.core.content.ContextCompat.checkSelfPermission(this,
+                android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            tvStatus.setText("Camera permission not granted");
+            return;
+        }
+
+        cameraThread = new HandlerThread("DirectCameraThread");
+        cameraThread.start();
+        cameraHandler = new Handler(cameraThread.getLooper());
+
+        localPreview.setVisibility(View.VISIBLE);
+        videoView.setVisibility(View.GONE);
+        findViewById(R.id.tvNoVideo).setVisibility(View.GONE);
+        btnCapture.setVisibility(View.VISIBLE);
+
+        // Open camera once the TextureView surface is ready
+        if (localPreview.isAvailable()) {
+            openDirectCamera(front, localPreview.getSurfaceTexture());
+        } else {
+            localPreview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override
+                public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                    openDirectCamera(front, st);
+                }
+                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {}
+                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) { return true; }
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture st) {}
+            });
+        }
+    }
+
+    private void openDirectCamera(boolean front, SurfaceTexture surfaceTexture) {
+        TextView tvStatus = findViewById(R.id.tvVideoStatus);
+        try {
+            CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
+            String cameraId = null;
+            int sensorOrientation = 0;
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics ch = cm.getCameraCharacteristics(id);
+                Integer facing = ch.get(CameraCharacteristics.LENS_FACING);
+                if (front && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                    cameraId = id;
+                    sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                    break;
+                }
+                if (!front && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    cameraId = id;
+                    sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                    break;
+                }
+            }
+            if (cameraId == null) {
+                runOnUiThread(() -> tvStatus.setText("Camera not found"));
+                return;
+            }
+
+            // Apply rotation to TextureView
+            final int rotation = sensorOrientation;
+            final boolean isFront = front;
+            runOnUiThread(() -> {
+                Matrix matrix = new Matrix();
+                matrix.postRotate(rotation, localPreview.getWidth() / 2f, localPreview.getHeight() / 2f);
+                if (isFront) matrix.postScale(-1, 1, localPreview.getWidth() / 2f, localPreview.getHeight() / 2f);
+                localPreview.setTransform(matrix);
+            });
+
+            surfaceTexture.setDefaultBufferSize(1280, 720);
+            Surface surface = new Surface(surfaceTexture);
+
+            final String finalId = cameraId;
+            cm.openCamera(finalId, new CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(CameraDevice camera) {
+                    localCamera = camera;
+                    try {
+                        CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        builder.addTarget(surface);
+                        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+
+                        camera.createCaptureSession(java.util.Arrays.asList(surface),
+                            new CameraCaptureSession.StateCallback() {
+                                @Override
+                                public void onConfigured(CameraCaptureSession session) {
+                                    localSession = session;
+                                    try {
+                                        session.setRepeatingRequest(builder.build(), null, cameraHandler);
+                                        runOnUiThread(() -> {
+                                            tvStatus.setText("🟢 Live — " + (isFront ? "Front" : "Back") + " Camera");
+                                        });
+                                    } catch (Exception e) {
+                                        runOnUiThread(() -> tvStatus.setText("Preview failed: " + e.getMessage()));
+                                    }
+                                }
+                                @Override
+                                public void onConfigureFailed(CameraCaptureSession session) {
+                                    runOnUiThread(() -> tvStatus.setText("Camera session failed"));
+                                }
+                            }, cameraHandler);
+                    } catch (Exception e) {
+                        runOnUiThread(() -> tvStatus.setText("Camera error: " + e.getMessage()));
+                    }
+                }
+                @Override public void onDisconnected(CameraDevice camera) { camera.close(); localCamera = null; }
+                @Override public void onError(CameraDevice camera, int error) {
+                    camera.close(); localCamera = null;
+                    runOnUiThread(() -> tvStatus.setText("Camera error code: " + error));
+                }
+            }, cameraHandler);
+
+        } catch (Exception e) {
+            Log.e(TAG, "openDirectCamera failed: " + e.getMessage());
+            runOnUiThread(() -> tvStatus.setText("Failed: " + e.getMessage()));
+        }
+    }
+
+    private void stopDirectPreview() {
+        try { if (localSession != null) { localSession.close(); localSession = null; } } catch (Exception e) {}
+        try { if (localCamera != null) { localCamera.close(); localCamera = null; } } catch (Exception e) {}
+        try { if (cameraThread != null) { cameraThread.quitSafely(); cameraThread = null; } } catch (Exception e) {}
+        cameraHandler = null;
+        runOnUiThread(() -> {
+            localPreview.setVisibility(View.GONE);
+            btnCapture.setVisibility(View.GONE);
+            try { findViewById(R.id.tvNoVideo).setVisibility(View.VISIBLE); } catch (Exception e) {}
+        });
+    }
+
     @Override
     protected void onDestroy() {
+        DeviceWebRTC.unregisterCameraReleaseCallback();
+        try { stopDirectPreview(); } catch (Exception e) {}
         try { stopRecording(); } catch (Exception e) {}
         try { stopAudioStream(); } catch (Exception e) {}
         try { stopViewing(); } catch (Exception e) {}

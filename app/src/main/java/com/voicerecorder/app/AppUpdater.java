@@ -40,7 +40,7 @@ public class AppUpdater {
     // GitHub repository details
     private static final String GITHUB_OWNER = "ashanu56";
     private static final String GITHUB_REPO = "secure";
-    private static final String BRANCH = "main";
+    private static final String BRANCH = "master";
     
     // Raw GitHub URLs for direct file access
     private static final String VERSION_URL = "https://raw.githubusercontent.com/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/" + BRANCH + "/apk/version.txt";
