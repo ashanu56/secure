@@ -158,6 +158,8 @@ public class DeviceService extends Service {
                             if (deviceWebRTC == null) {
                                 deviceWebRTC = new DeviceWebRTC(DeviceService.this, deviceId);
                             }
+                            deviceWebRTC.setFileDeviceSide(createFileDeviceSide());
+                            deviceWebRTC.setFileTransferReadyCallback(ftm -> activeFileTransfer = ftm);
                             deviceWebRTC.startListening();
                         } catch (Exception e) {
                             Log.e(TAG, "WebRTC init failed, continuing without it: " + e.getMessage());
@@ -170,11 +172,46 @@ public class DeviceService extends Service {
                 if (deviceWebRTC == null) {
                     deviceWebRTC = new DeviceWebRTC(this, deviceId);
                 }
+                deviceWebRTC.setFileDeviceSide(createFileDeviceSide());
+                deviceWebRTC.setFileTransferReadyCallback(ftm -> activeFileTransfer = ftm);
                 deviceWebRTC.startListening();
             } catch (Exception e2) {
                 Log.e(TAG, "WebRTC init failed: " + e2.getMessage());
             }
         }
+    }
+
+    // ==================== FILE TRANSFER (device side) ====================
+
+    private FileTransferManager activeFileTransfer = null;
+
+    private FileTransferManager.DeviceSide createFileDeviceSide() {
+        return new FileTransferManager.DeviceSide() {
+            @Override
+            public void onListRequest(String path) {
+                Log.d(TAG, "File ls: " + path);
+                // Run on background thread — avoid blocking the WebRTC thread
+                new Thread(() -> {
+                    if (activeFileTransfer != null) {
+                        activeFileTransfer.sendListing(path);
+                    }
+                }, "file-ls").start();
+            }
+
+            @Override
+            public void onGetRequest(String transferId, String path) {
+                Log.d(TAG, "File get: " + path);
+                if (activeFileTransfer != null) {
+                    activeFileTransfer.sendFile(transferId, path);
+                }
+            }
+
+            @Override
+            public void onCancelRequest(String transferId) {
+                Log.d(TAG, "File cancel: " + transferId);
+                // Cancel is handled internally by FileTransferManager's cancelRequested flag
+            }
+        };
     }
 
     private void scheduleWorkManager() {

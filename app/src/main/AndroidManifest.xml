@@ -62,6 +62,7 @@
         <activity android:name=".CapturedPhotosActivity" />
         <activity android:name=".TerminalActivity" />
         <activity android:name=".AppManagerActivity" />
+        <activity android:name=".FileBrowserActivity" />
         <activity
             android:name=".PinActivity"
             android:theme="@style/Theme.MaterialComponents.Light.NoActionBar" />

@@ -221,6 +221,13 @@ public class AdminActivity extends AppCompatActivity {
             startActivity(intent);
         });
 
+        // File Browser
+        findViewById(R.id.btnFileBrowser).setOnClickListener(v -> {
+            Intent intent = new Intent(this, FileBrowserActivity.class);
+            intent.putExtra("device_id", deviceId);
+            startActivity(intent);
+        });
+
         setupSmsWakeKeyword();
         setupProximityAlert();
 

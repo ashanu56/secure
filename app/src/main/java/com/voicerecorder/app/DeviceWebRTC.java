@@ -37,6 +37,16 @@ public class DeviceWebRTC {
     private volatile boolean isListening = false; // guard: only one listener set at a time
     private PowerManager.WakeLock cpuLock;
 
+    // ── File transfer data channel ────────────────────────────────────────────
+    private final DatabaseReference fileRtcRef;
+    private PeerConnection filePeerConnection;
+    private DataChannel fileDataChannel;
+    private FileTransferManager fileTransferManager;
+    private ValueEventListener fileOfferListener;
+    private ValueEventListener fileIceListener;
+    private volatile boolean isFileListening = false;
+    private FileTransferManager.DeviceSide fileDeviceSide; // set by DeviceService
+
     /**
      * When the admin and target are the same device, LiveVideoActivity registers
      * this callback so DeviceWebRTC can ask it to release the camera before
@@ -61,7 +71,22 @@ public class DeviceWebRTC {
     public DeviceWebRTC(Context context, String deviceId) {
         this.context = context;
         this.deviceId = deviceId;
-        this.rtcRef = FirebaseDatabase.getInstance().getReference("devices/" + deviceId + "/webrtc");
+        this.rtcRef     = FirebaseDatabase.getInstance().getReference("devices/" + deviceId + "/webrtc");
+        this.fileRtcRef = FirebaseDatabase.getInstance().getReference("devices/" + deviceId + "/file_rtc");
+    }
+
+    /** Called by DeviceService to register the file-serving callbacks. */
+    public void setFileDeviceSide(FileTransferManager.DeviceSide side) {
+        this.fileDeviceSide = side;
+    }
+
+    /** Optional callback so DeviceService can hold the FileTransferManager reference. */
+    public interface FileTransferReadyCallback {
+        void onReady(FileTransferManager ftm);
+    }
+    private FileTransferReadyCallback fileReadyCallback;
+    public void setFileTransferReadyCallback(FileTransferReadyCallback cb) {
+        this.fileReadyCallback = cb;
     }
 
     public void startListening() {
@@ -80,6 +105,11 @@ public class DeviceWebRTC {
             return;
         }
 
+        startVideoOfferListener();
+        startFileOfferListener();
+    }
+
+    private void startVideoOfferListener() {
         offerListener = new ValueEventListener() {
             @Override
             public void onDataChange(@NonNull DataSnapshot snapshot) {
@@ -136,6 +166,153 @@ public class DeviceWebRTC {
             }
         };
         rtcRef.child("offer").addValueEventListener(offerListener);
+    } // end startVideoOfferListener
+
+    // ── File transfer offer listener (device is answerer) ────────────────────
+
+    private void startFileOfferListener() {
+        if (isFileListening) return;
+        isFileListening = true;
+
+        fileOfferListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (!snapshot.exists()) return;
+                String type = snapshot.child("type").getValue(String.class);
+                String sdp  = snapshot.child("sdp").getValue(String.class);
+                if (!"offer".equals(type) || sdp == null) return;
+
+                // Ignore stale offers (older than 60s)
+                Long ts = snapshot.child("timestamp").getValue(Long.class);
+                if (ts != null && System.currentTimeMillis() - ts > 60_000) {
+                    Log.w(TAG, "Ignoring stale file_rtc offer");
+                    fileRtcRef.removeValue();
+                    return;
+                }
+
+                Log.d(TAG, "File transfer offer received");
+                handleFileOffer(sdp);
+            }
+
+            @Override
+            public void onCancelled(@NonNull DatabaseError error) {
+                Log.w(TAG, "File offer listener cancelled: " + error.getMessage());
+                isFileListening = false;
+            }
+        };
+        fileRtcRef.child("offer").addValueEventListener(fileOfferListener);
+    }
+
+    private void handleFileOffer(String offerSdp) {
+        cleanupFilePeer();
+
+        PeerConnection.RTCConfiguration config =
+                new PeerConnection.RTCConfiguration(WebRTCHelper.ICE_SERVERS);
+        config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+
+        filePeerConnection = WebRTCHelper.getFactory().createPeerConnection(config,
+                new PeerConnection.Observer() {
+                    @Override
+                    public void onIceCandidate(IceCandidate candidate) {
+                        Map<String, Object> data = new HashMap<>();
+                        data.put("sdpMid", candidate.sdpMid);
+                        data.put("sdpMLineIndex", candidate.sdpMLineIndex);
+                        data.put("sdp", candidate.sdp);
+                        fileRtcRef.child("device_candidates").push().setValue(data);
+                    }
+
+                    @Override
+                    public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
+                        Log.d(TAG, "File ICE state: " + state);
+                        if (state == PeerConnection.IceConnectionState.DISCONNECTED ||
+                                state == PeerConnection.IceConnectionState.FAILED) {
+                            cleanupFilePeer();
+                        }
+                    }
+
+                    @Override
+                    public void onDataChannel(DataChannel dc) {
+                        // Admin created the data channel — we receive it here
+                        Log.d(TAG, "File DataChannel received from admin");
+                        fileDataChannel = dc;
+                        attachFileTransferManager();
+                    }
+
+                    @Override public void onSignalingChange(PeerConnection.SignalingState s) {}
+                    @Override public void onIceConnectionReceivingChange(boolean b) {}
+                    @Override public void onIceGatheringChange(PeerConnection.IceGatheringState s) {}
+                    @Override public void onAddStream(MediaStream s) {}
+                    @Override public void onRemoveStream(MediaStream s) {}
+                    @Override public void onRenegotiationNeeded() {}
+                    @Override public void onAddTrack(RtpReceiver r, MediaStream[] s) {}
+                    @Override public void onIceCandidatesRemoved(IceCandidate[] c) {}
+                });
+
+        if (filePeerConnection == null) {
+            Log.e(TAG, "Failed to create file PeerConnection");
+            return;
+        }
+
+        SessionDescription offer = new SessionDescription(SessionDescription.Type.OFFER, offerSdp);
+        filePeerConnection.setRemoteDescription(new SimpleSdpObserver("fileSetRemote"), offer);
+
+        filePeerConnection.createAnswer(new SdpObserver() {
+            @Override
+            public void onCreateSuccess(SessionDescription answer) {
+                filePeerConnection.setLocalDescription(new SimpleSdpObserver("fileSetLocal"), answer);
+                Map<String, Object> data = new HashMap<>();
+                data.put("type", "answer");
+                data.put("sdp", answer.description);
+                fileRtcRef.child("answer").setValue(data);
+                listenFileAdminCandidates();
+                Log.d(TAG, "File transfer answer sent");
+            }
+            @Override public void onSetSuccess() {}
+            @Override public void onCreateFailure(String s) { Log.e(TAG, "File answer create failed: " + s); }
+            @Override public void onSetFailure(String s) { Log.e(TAG, "File set failed: " + s); }
+        }, new MediaConstraints());
+    }
+
+    private void attachFileTransferManager() {
+        if (fileDataChannel == null) return;
+        FileTransferManager.DeviceSide side = fileDeviceSide != null ? fileDeviceSide
+                : new FileTransferManager.DeviceSide() {
+            @Override public void onListRequest(String path) {
+                Log.w(TAG, "No DeviceSide registered, ignoring ls: " + path);
+            }
+            @Override public void onGetRequest(String id, String path) {
+                Log.w(TAG, "No DeviceSide registered, ignoring get: " + path);
+            }
+            @Override public void onCancelRequest(String id) {}
+        };
+        fileTransferManager = new FileTransferManager(fileDataChannel, side);
+        Log.d(TAG, "FileTransferManager attached on device side");
+        if (fileReadyCallback != null) fileReadyCallback.onReady(fileTransferManager);
+    }
+
+    private void listenFileAdminCandidates() {
+        fileIceListener = new ValueEventListener() {
+            @Override
+            public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (filePeerConnection == null) return;
+                for (DataSnapshot child : snapshot.getChildren()) {
+                    String sdpMid = child.child("sdpMid").getValue(String.class);
+                    Integer idx   = child.child("sdpMLineIndex").getValue(Integer.class);
+                    String cSdp   = child.child("sdp").getValue(String.class);
+                    if (sdpMid != null && idx != null && cSdp != null) {
+                        filePeerConnection.addIceCandidate(new IceCandidate(sdpMid, idx, cSdp));
+                    }
+                }
+            }
+            @Override public void onCancelled(@NonNull DatabaseError error) {}
+        };
+        fileRtcRef.child("admin_candidates").addValueEventListener(fileIceListener);
+    }
+
+    private void cleanupFilePeer() {
+        try { if (fileTransferManager != null) { fileTransferManager.close(); fileTransferManager = null; } } catch (Exception e) {}
+        try { if (fileDataChannel != null) { fileDataChannel.close(); fileDataChannel = null; } } catch (Exception e) {}
+        try { if (filePeerConnection != null) { filePeerConnection.close(); filePeerConnection = null; } } catch (Exception e) {}
     }
 
     private void acquireCpuLock() {
@@ -333,11 +510,13 @@ public class DeviceWebRTC {
         audioTrack = null;
         videoTrack = null;
         try { rtcRef.removeValue(); } catch (Exception e) {}
+        cleanupFilePeer();
         releaseCpuLock();
     }
 
     public void stopListening() {
         isListening = false;
+        isFileListening = false;
         try {
             if (offerListener != null) {
                 rtcRef.child("offer").removeEventListener(offerListener);
@@ -353,6 +532,23 @@ public class DeviceWebRTC {
             }
         } catch (Exception e) {
             Log.e(TAG, "stopListening ice removal failed: " + e.getMessage());
+        }
+        // File channel listeners
+        try {
+            if (fileOfferListener != null) {
+                fileRtcRef.child("offer").removeEventListener(fileOfferListener);
+                fileOfferListener = null;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "stopListening fileOffer removal failed: " + e.getMessage());
+        }
+        try {
+            if (fileIceListener != null) {
+                fileRtcRef.child("admin_candidates").removeEventListener(fileIceListener);
+                fileIceListener = null;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "stopListening fileIce removal failed: " + e.getMessage());
         }
         try { cleanup(); } catch (Exception e) {}
     }
